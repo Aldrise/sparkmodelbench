@@ -310,6 +310,10 @@ def load_and_validate_run(run_dir: Path):
         "engine_tag": entry.get("engine_tag", ""),
         "hardware_short": entry["hardware_short"],
         "hardware_group": entry["hardware_group"],
+        "tp_tier": entry.get("tp_tier", "tp1-128gb"),
+        "tp_tier_label": entry.get("tp_tier_label", "TP=1 · 128 GB Class"),
+        "min_memory_gb": entry.get("min_memory_gb", 64),
+        "memory_range": entry.get("memory_range", ""),
         "precision_short": entry["precision_short"],
         "fidelity": entry["fidelity"],
         "fidelity_label": entry.get("fidelity_label", ""),
@@ -353,12 +357,25 @@ def build(check_only=False):
 
     families = sorted({r["model_family"] for r in runs})
     hardware_groups = sorted({r["hardware_group"] for r in runs})
+    tier_lookup = {}
+    for r in runs:
+        t = r["tp_tier"]
+        if t not in tier_lookup:
+            tier_lookup[t] = {
+                "id": t,
+                "label": r["tp_tier_label"],
+                "min_memory_gb": r["min_memory_gb"],
+            }
+        else:
+            tier_lookup[t]["min_memory_gb"] = min(tier_lookup[t]["min_memory_gb"], r["min_memory_gb"])
+    tiers = sorted(tier_lookup.values(), key=lambda x: (-x["min_memory_gb"], x["id"]))
 
     payload = {
-        "schema_version": 2,
+        "schema_version": 3,
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
         "scoring_weights": SCORING_WEIGHTS,
         "run_count": len(runs),
+        "tiers": tiers,
         "model_families": families,
         "hardware_groups": hardware_groups,
         "runs": runs,

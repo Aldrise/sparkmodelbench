@@ -14,15 +14,21 @@
     lossy: { cls: "fid-lossy", icon: "⚠", label: "Lossy" },
   };
 
+  const TIER_DESCRIPTIONS = {
+    "tp2-256gb": "2× NVIDIA DGX Spark · Dual-Rail ConnectX-7 RoCE v2 · Requires TP=2",
+    "tp1-128gb": "1× NVIDIA DGX Spark · Single-Node Unified Memory · Runs at TP=1",
+  };
+
   const state = {
     data: null,
-    family: "all",
+    tier: "all",
+    model: "all",
     fidelity: "all",
-    hardware: "all",
     search: "",
     sortKey: "composite",
     sortDir: "desc",
-    chartType: "composite",
+    openCharts: new Set(),
+    chartModeByModel: new Map(),
     colorMap: new Map(),
   };
 
@@ -64,15 +70,22 @@
 
   function assignColors(runs) {
     state.colorMap.clear();
-    let idx = 0;
     const compPalette = ["#34d399", "#a78bfa", "#fb7185", "#2dd4bf", "#818cf8"];
+    const byModel = new Map();
     for (const r of runs) {
-      if (r.engine_vendor === "Enntity" && !r.engine_display.includes("Strict")) {
-        state.colorMap.set(r.id, r.model_display.includes("LingSante") ? "#fb923c" : "#ff9f1c");
-      } else if (r.engine_vendor === "Enntity") {
-        state.colorMap.set(r.id, "#00e5ff");
-      } else {
-        state.colorMap.set(r.id, compPalette[idx++ % compPalette.length]);
+      if (!byModel.has(r.model_family)) byModel.set(r.model_family, []);
+      byModel.get(r.model_family).push(r);
+    }
+    for (const list of byModel.values()) {
+      let idx = 0;
+      for (const r of list) {
+        if (r.engine_vendor === "Enntity" && !r.engine_display.includes("Strict")) {
+          state.colorMap.set(r.id, r.model_display.includes("LingSante") ? "#fb923c" : "#ff9f1c");
+        } else if (r.engine_vendor === "Enntity") {
+          state.colorMap.set(r.id, "#00e5ff");
+        } else {
+          state.colorMap.set(r.id, compPalette[idx++ % compPalette.length]);
+        }
       }
     }
   }
@@ -87,11 +100,11 @@
       case "composite":
         return run.composite?.total ?? null;
       case "engine":
-        return `${run.model_display} ${run.engine_display}`.toLowerCase();
-      case "hardware":
-        return run.hardware_short.toLowerCase();
+        return `${run.engine_display} ${run.model_display}`.toLowerCase();
       case "quality":
         return m.quality.total ? m.quality.passed / m.quality.total : -1;
+      case "c4_wall":
+        return m.c4?.median_wall_s ?? null;
       case "decode_code":
         return m.decode.code?.tokens_s ?? null;
       case "decode_prose":
@@ -102,8 +115,6 @@
         return m.prefill["32768"]?.cold_tokens_s ?? null;
       case "replay_32k":
         return m.prefill["32768"]?.replay_ttft_s ?? null;
-      case "c4_wall":
-        return m.c4?.median_wall_s ?? null;
       case "c8_agg":
         return m.concurrency["8"]?.aggregate_tokens_s ?? null;
       default:
@@ -111,12 +122,25 @@
     }
   }
 
+  function sortRuns(list) {
+    const dir = state.sortDir === "asc" ? 1 : -1;
+    return [...list].sort((a, b) => {
+      const va = getSortValue(a, state.sortKey);
+      const vb = getSortValue(b, state.sortKey);
+      if (va === null && vb === null) return 0;
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      if (typeof va === "string") return va.localeCompare(vb) * dir;
+      return (va - vb) * dir;
+    });
+  }
+
   function filteredRuns() {
     const q = state.search.trim().toLowerCase();
-    const list = state.data.runs.filter((r) => {
-      if (state.family !== "all" && r.model_family !== state.family) return false;
+    return state.data.runs.filter((r) => {
+      if (state.tier !== "all" && r.tp_tier !== state.tier) return false;
+      if (state.model !== "all" && r.model_family !== state.model) return false;
       if (state.fidelity !== "all" && r.fidelity !== state.fidelity) return false;
-      if (state.hardware !== "all" && r.hardware_group !== state.hardware) return false;
       if (q) {
         const hay = [
           r.model_family,
@@ -127,6 +151,7 @@
           r.fidelity,
           r.fidelity_label,
           r.hardware_short,
+          r.memory_range,
           r.appliance?.drafter || "",
         ]
           .join(" ")
@@ -135,74 +160,43 @@
       }
       return true;
     });
-
-    const dir = state.sortDir === "asc" ? 1 : -1;
-    list.sort((a, b) => {
-      const va = getSortValue(a, state.sortKey);
-      const vb = getSortValue(b, state.sortKey);
-      if (va === null && vb === null) return 0;
-      if (va === null) return 1;
-      if (vb === null) return -1;
-      if (typeof va === "string") return va.localeCompare(vb) * dir;
-      return (va - vb) * dir;
-    });
-    return list;
   }
 
-  function initKPIs() {
-    const runs = state.data.runs;
-    $("kpiRuns").textContent = runs.length;
-    $("kpiFamilies").textContent = state.data.model_families.length;
-    const verified = runs.filter((r) => r.metrics.cold_cache_verified).length;
-    $("kpiVerified").textContent = `${verified}/${runs.length}`;
-    const nonLossy = runs.filter((r) => r.fidelity !== "lossy").length;
-    $("kpiFidelity").textContent = `${nonLossy}/${runs.length}`;
-  }
-
-  function initFilters() {
-    const tabsEl = $("familyTabs");
-    const counts = { all: state.data.runs.length };
+  function initToolbar() {
+    const tierTabs = $("tierTabs");
+    const tierCounts = { all: state.data.runs.length };
     for (const r of state.data.runs) {
-      counts[r.model_family] = (counts[r.model_family] || 0) + 1;
+      tierCounts[r.tp_tier] = (tierCounts[r.tp_tier] || 0) + 1;
     }
 
-    const families = ["all", ...state.data.model_families];
-    tabsEl.innerHTML = families
-      .map((f) => {
-        const label = f === "all" ? "All Models" : f;
-        const active = f === state.family ? "active" : "";
-        return `<button class="family-tab ${active}" data-family="${esc(f)}" role="tab" aria-selected="${f === state.family}">
-          ${esc(label)} <span class="tab-count">${counts[f] || 0}</span>
+    const tierItems = [{ id: "all", label: "All Tiers" }, ...state.data.tiers];
+    tierTabs.innerHTML = tierItems
+      .map((t) => {
+        const active = t.id === state.tier ? "tier-active" : "";
+        return `<button class="tab-btn ${active}" data-tier="${esc(t.id)}" role="tab" aria-selected="${t.id === state.tier}">
+          ${esc(t.label)} <span class="tab-count">${tierCounts[t.id] || 0}</span>
         </button>`;
       })
       .join("");
 
-    tabsEl.addEventListener("click", (e) => {
-      const btn = e.target.closest(".family-tab");
+    tierTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest(".tab-btn");
       if (!btn) return;
-      state.family = btn.dataset.family;
-      tabsEl.querySelectorAll(".family-tab").forEach((b) => {
-        const isAct = b.dataset.family === state.family;
-        b.classList.toggle("active", isAct);
-        b.setAttribute("aria-selected", String(isAct));
+      state.tier = btn.dataset.tier;
+      state.model = "all";
+      renderModelTabs();
+      tierTabs.querySelectorAll(".tab-btn").forEach((b) => {
+        const act = b.dataset.tier === state.tier;
+        b.classList.toggle("tier-active", act);
+        b.setAttribute("aria-selected", String(act));
       });
       render();
     });
 
+    renderModelTabs();
+
     $("fidelityFilter").addEventListener("change", (e) => {
       state.fidelity = e.target.value;
-      render();
-    });
-
-    const hwSel = $("hardwareFilter");
-    for (const hw of state.data.hardware_groups) {
-      const opt = document.createElement("option");
-      opt.value = hw;
-      opt.textContent = hw;
-      hwSel.appendChild(opt);
-    }
-    hwSel.addEventListener("change", () => {
-      state.hardware = hwSel.value;
       render();
     });
 
@@ -210,39 +204,51 @@
       state.search = e.target.value;
       render();
     });
+  }
 
-    document.querySelectorAll(".leaderboard-table th.sortable").forEach((th) => {
-      th.addEventListener("click", () => {
-        const key = th.dataset.sort;
-        const lowerIsBetter = key === "replay_32k" || key === "c4_wall" || key === "engine" || key === "hardware";
-        if (state.sortKey === key) {
-          state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
-        } else {
-          state.sortKey = key;
-          state.sortDir = lowerIsBetter ? "asc" : "desc";
-        }
-        document.querySelectorAll(".leaderboard-table th.sortable").forEach((el) => {
-          el.classList.remove("active", "asc", "desc");
-        });
-        th.classList.add("active", state.sortDir);
-        render();
-      });
-    });
+  function renderModelTabs() {
+    const modelTabs = $("modelTabs");
+    const scoped = state.data.runs.filter((r) => state.tier === "all" || r.tp_tier === state.tier);
+    const counts = { all: scoped.length };
+    const order = [];
+    for (const r of scoped) {
+      if (!counts[r.model_family]) order.push(r.model_family);
+      counts[r.model_family] = (counts[r.model_family] || 0) + 1;
+    }
+    const items = ["all", ...order];
+    modelTabs.innerHTML = items
+      .map((m) => {
+        const label = m === "all" ? "All Models" : m;
+        const active = m === state.model ? "active" : "";
+        return `<button class="tab-btn ${active}" data-model="${esc(m)}" role="tab" aria-selected="${m === state.model}">
+          ${esc(label)} <span class="tab-count">${counts[m] || 0}</span>
+        </button>`;
+      })
+      .join("");
 
-    $("chartTabs").addEventListener("click", (e) => {
-      const btn = e.target.closest(".seg-btn");
+    modelTabs.onclick = (e) => {
+      const btn = e.target.closest(".tab-btn");
       if (!btn) return;
-      state.chartType = btn.dataset.chart;
-      $("chartTabs").querySelectorAll(".seg-btn").forEach((b) => {
-        const act = b.dataset.chart === state.chartType;
+      state.model = btn.dataset.model;
+      if (state.model !== "all") {
+        state.openCharts.add(state.model);
+      }
+      modelTabs.querySelectorAll(".tab-btn").forEach((b) => {
+        const act = b.dataset.model === state.model;
         b.classList.toggle("active", act);
         b.setAttribute("aria-selected", String(act));
       });
-      renderChart(filteredRuns());
-    });
+      render();
+    };
   }
 
-  function renderRingSvg(score, strokeColor, size = 66) {
+  function renderPillarStack(pillars, cls = "mini-stack") {
+    return `<div class="${cls}" title="${PILLARS.map((p) => `${p.label}: ${fmt(pillars[p.key], 1)}/${p.max}`).join(" · ")}">
+      ${PILLARS.map((p) => `<div class="pillar-seg" style="width:${Math.max(0, pillars[p.key] || 0)}%;background:${p.color}"></div>`).join("")}
+    </div>`;
+  }
+
+  function renderRingSvg(score, strokeColor, size = 72) {
     const r = 27;
     const circ = 2 * Math.PI * r;
     const pct = Math.max(0, Math.min(1, score / 100));
@@ -258,76 +264,19 @@
     </div>`;
   }
 
-  function renderPillarStack(pillars, cls = "pillar-stack") {
-    return `<div class="${cls}" title="${PILLARS.map((p) => `${p.label}: ${fmt(pillars[p.key], 1)}/${p.max}`).join(" · ")}">
-      ${PILLARS.map((p) => `<div class="pillar-seg" style="width:${Math.max(0, pillars[p.key] || 0)}%;background:${p.color}"></div>`).join("")}
-    </div>`;
+  function thHtml(key, label, unit, num = true) {
+    const isAct = state.sortKey === key;
+    const cls = ["sortable", num ? "num" : "", isAct ? `active ${state.sortDir}` : ""].filter(Boolean).join(" ");
+    const unitHtml = unit ? `<br><span class="th-unit">${unit}</span>` : "";
+    return `<th class="${cls}" data-sort="${key}">${label}${unitHtml} <span class="sort-ind"></span></th>`;
   }
 
-  function renderPodium(runs) {
-    const el = $("podium");
-    const byScore = [...runs].sort((a, b) => (b.composite?.total || 0) - (a.composite?.total || 0));
-    const top = byScore.slice(0, 3);
-    if (!top.length) {
-      el.innerHTML = "";
-      return;
-    }
-
-    const ringColors = ["#ff9f1c", "#00e5ff", "#a78bfa"];
-    el.innerHTML = top
-      .map((r, idx) => {
-        const m = r.metrics;
-        const q = m.quality;
-        const p32 = m.prefill["32768"]?.cold_tokens_s;
-        const c4w = m.c4?.median_wall_s;
-        return `<article class="podium-card hud-card podium-${idx + 1}" data-id="${esc(r.id)}">
-          <div class="podium-top">
-            <div>
-              <div class="podium-rank">#0${idx + 1} · ${esc(r.hardware_short)}</div>
-              <div class="podium-engine">${esc(r.engine_display)}</div>
-              <div class="podium-model">${esc(r.model_display)}</div>
-            </div>
-            ${renderRingSvg(r.composite.total, ringColors[idx] || "#00e5ff")}
-          </div>
-          <div class="podium-badges">
-            ${fidelityBadge(r)}
-            ${r.engine_vendor === "Enntity" ? `<span class="badge badge-enntity">Enntity</span>` : `<span class="badge badge-neutral">${esc(r.engine_tag || r.engine_vendor)}</span>`}
-            ${m.cold_cache_verified ? `<span class="badge-verified-sm">Cold ✓</span>` : ""}
-          </div>
-          ${renderPillarStack(r.composite.pillars)}
-          <div class="podium-stats">
-            <div>
-              <div class="p-stat-k">Quality</div>
-              <div class="p-stat-v">${q.passed}/${q.total}${q.has_footnote ? "*" : ""}</div>
-            </div>
-            <div>
-              <div class="p-stat-k">Stag. C4</div>
-              <div class="p-stat-v">${c4w != null ? `${fmt(c4w, 1)}s` : "—"}</div>
-            </div>
-            <div>
-              <div class="p-stat-k">Prefill 32K</div>
-              <div class="p-stat-v">${p32 != null ? `${fmtInt(p32)}` : "—"}</div>
-            </div>
-          </div>
-        </article>`;
-      })
-      .join("");
-
-    el.querySelectorAll(".podium-card[data-id]").forEach((card) => {
-      card.addEventListener("click", () => {
-        const run = state.data.runs.find((x) => x.id === card.dataset.id);
-        if (run) openDrawer(run);
-      });
-    });
-  }
-
-  function renderTable(runs) {
-    $("tableCount").textContent = `${runs.length} RUN${runs.length === 1 ? "" : "S"}`;
-    const tbody = $("tableBody");
-    if (!runs.length) {
-      tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;padding:36px;color:var(--text-muted)">No runs match your current filters.</td></tr>`;
-      return;
-    }
+  function renderModelCard(modelFamily, rawRuns) {
+    const runs = sortRuns(rawRuns);
+    const chartOpen = state.openCharts.has(modelFamily);
+    const chartMode = state.chartModeByModel.get(modelFamily) || "composite";
+    const memRange = runs[0]?.memory_range || "";
+    const hwShort = runs[0]?.hardware_short || "";
 
     const maxScore = Math.max(...runs.map((r) => r.composite?.total || 0), 1);
     const maxCode = Math.max(...runs.map((r) => r.metrics.decode.code?.tokens_s || 0), 1);
@@ -335,21 +284,11 @@
     const maxStruct = Math.max(...runs.map((r) => r.metrics.decode.structured?.tokens_s || 0), 1);
     const maxP32 = Math.max(...runs.map((r) => r.metrics.prefill["32768"]?.cold_tokens_s || 0), 1);
     const maxC8 = Math.max(...runs.map((r) => r.metrics.concurrency["8"]?.aggregate_tokens_s || 0), 1);
-
-    const bestVals = {
-      score: maxScore,
-      code: maxCode,
-      prose: maxProse,
-      struct: maxStruct,
-      p32: maxP32,
-      c8: maxC8,
-      rep32: Math.min(...runs.map((r) => r.metrics.prefill["32768"]?.replay_ttft_s ?? Infinity)),
-      c4: Math.min(...runs.map((r) => r.metrics.c4?.median_wall_s ?? Infinity)),
-    };
-
+    const bestRep32 = Math.min(...runs.map((r) => r.metrics.prefill["32768"]?.replay_ttft_s ?? Infinity));
+    const bestC4 = Math.min(...runs.map((r) => r.metrics.c4?.median_wall_s ?? Infinity));
     const showBest = runs.length > 1;
 
-    tbody.innerHTML = runs
+    const rowsHtml = runs
       .map((r, i) => {
         const m = r.metrics;
         const c = colorFor(r);
@@ -359,7 +298,7 @@
 
         const gatesOk = m.gates_passed === m.gates_total;
         const gateHtml = `<span class="badge ${gatesOk ? "badge-neutral" : "badge-partial"}" title="RigMark decode completion gates">${m.gates_passed}/${m.gates_total} gates</span>`;
-        const coldHtml = m.cold_cache_verified ? `<span class="badge-verified-sm" title="Zero cached tokens reported on all cold prefill passes">Cold ✓</span>` : "";
+        const coldHtml = m.cold_cache_verified ? `<span class="badge-verified-sm" title="Zero cached tokens verified on all cold prefill passes">Cold ✓</span>` : "";
 
         const score = r.composite.total;
         const code = m.decode.code?.tokens_s ?? null;
@@ -368,8 +307,10 @@
         const p32 = m.prefill["32768"]?.cold_tokens_s ?? null;
         const rep32 = m.prefill["32768"]?.replay_ttft_s ?? null;
         const c4 = m.c4?.median_wall_s ?? null;
-        const c4Incomplete = m.c4 && !m.c4.all_complete;
+        const c4Inc = m.c4 && !m.c4.all_complete;
         const c8 = m.concurrency["8"]?.aggregate_tokens_s ?? null;
+
+        const variantTag = r.model_display !== modelFamily ? `<span class="badge badge-neutral">${esc(r.model_display)}</span>` : "";
 
         const bar = (val, max) =>
           val !== null
@@ -383,12 +324,11 @@
               <div class="model-line">
                 <span class="dot-color" style="background:${c}"></span>
                 <span class="engine-name">${esc(r.engine_display)}</span>
+                ${variantTag}
                 ${fidelityBadge(r)}
                 ${r.engine_vendor === "Enntity" ? `<span class="badge badge-enntity">Enntity</span>` : ""}
               </div>
               <div class="model-sub">
-                <span>${esc(r.model_display)}</span>
-                <span>·</span>
                 <span>${esc(r.precision_short)}</span>
                 ${r.context_limit ? `<span>· ${fmtCtx(r.context_limit)}</span>` : ""}
                 ${gateHtml}
@@ -398,14 +338,8 @@
           </td>
           <td class="num">
             <div class="metric-cell">
-              <span class="score-pill ${showBest && score === bestVals.score ? "top-score" : ""}">${fmt(score, 1)}</span>
-              ${renderPillarStack(r.composite.pillars, "mini-stack")}
-            </div>
-          </td>
-          <td>
-            <div class="model-cell">
-              <span>${esc(r.hardware_short)}</span>
-              <span class="metric-sub mono">${esc(r.date)}</span>
+              <span class="score-pill ${showBest && score === maxScore ? "top-score" : ""}">${fmt(score, 1)}</span>
+              ${renderPillarStack(r.composite.pillars)}
             </div>
           </td>
           <td class="num">
@@ -413,39 +347,39 @@
             ${q.total_wall_s ? `<div class="metric-sub">${fmt(q.total_wall_s, 1)}s</div>` : ""}
           </td>
           <td class="num">
-            <span class="metric-main ${showBest && c4 === bestVals.c4 ? "metric-best" : ""}">${c4 !== null ? `${fmt(c4, 2)}s${c4Incomplete ? "*" : ""}` : "—"}</span>
-            ${m.c4?.max_gap_s !== null && m.c4?.max_gap_s !== undefined ? `<div class="metric-sub">gap ${fmt(m.c4.max_gap_s, 2)}s</div>` : ""}
+            <span class="metric-main ${showBest && c4 === bestC4 ? "metric-best" : ""}">${c4 !== null ? `${fmt(c4, 2)}s${c4Inc ? "*" : ""}` : "—"}</span>
+            ${m.c4?.max_gap_s != null ? `<div class="metric-sub">gap ${fmt(m.c4.max_gap_s, 2)}s</div>` : ""}
           </td>
           <td class="num">
             <div class="metric-cell">
-              <span class="metric-main ${showBest && code === bestVals.code ? "metric-best" : ""}">${fmt(code, 1)}</span>
+              <span class="metric-main ${showBest && code === maxCode ? "metric-best" : ""}">${fmt(code, 1)}</span>
               ${bar(code, maxCode)}
             </div>
           </td>
           <td class="num">
             <div class="metric-cell">
-              <span class="metric-main ${showBest && prose === bestVals.prose ? "metric-best" : ""}">${fmt(prose, 1)}</span>
+              <span class="metric-main ${showBest && prose === maxProse ? "metric-best" : ""}">${fmt(prose, 1)}</span>
               ${bar(prose, maxProse)}
             </div>
           </td>
           <td class="num">
             <div class="metric-cell">
-              <span class="metric-main ${showBest && struct === bestVals.struct ? "metric-best" : ""}">${fmt(struct, 1)}</span>
+              <span class="metric-main ${showBest && struct === maxStruct ? "metric-best" : ""}">${fmt(struct, 1)}</span>
               ${bar(struct, maxStruct)}
             </div>
           </td>
           <td class="num">
             <div class="metric-cell">
-              <span class="metric-main ${showBest && p32 === bestVals.p32 ? "metric-best" : ""}">${p32 !== null ? fmtInt(p32) : r.errors?.prefill ? "404*" : "—"}</span>
+              <span class="metric-main ${showBest && p32 === maxP32 ? "metric-best" : ""}">${p32 !== null ? fmtInt(p32) : r.errors?.prefill ? "404*" : "—"}</span>
               ${bar(p32, maxP32)}
             </div>
           </td>
           <td class="num">
-            <span class="metric-main ${showBest && rep32 === bestVals.rep32 ? "metric-best" : ""}">${rep32 !== null ? `${fmt(rep32, 2)}s` : "—"}</span>
+            <span class="metric-main ${showBest && rep32 === bestRep32 ? "metric-best" : ""}">${rep32 !== null ? `${fmt(rep32, 2)}s` : "—"}</span>
           </td>
           <td class="num">
             <div class="metric-cell">
-              <span class="metric-main ${showBest && c8 === bestVals.c8 ? "metric-best" : ""}">${fmt(c8, 1)}</span>
+              <span class="metric-main ${showBest && c8 === maxC8 ? "metric-best" : ""}">${fmt(c8, 1)}</span>
               ${bar(c8, maxC8)}
             </div>
           </td>
@@ -453,15 +387,157 @@
       })
       .join("");
 
-    tbody.querySelectorAll("tr[data-id]").forEach((tr) => {
+    const chartPanel = chartOpen
+      ? `<div class="model-chart-panel" data-chart-model="${esc(modelFamily)}">
+          <div class="chart-bar-head">
+            <span class="chart-caption" data-chart-caption="${esc(modelFamily)}"></span>
+            <div class="segmented" data-chart-tabs="${esc(modelFamily)}">
+              ${[
+                ["composite", "SparkIndex"],
+                ["decode", "Decode"],
+                ["prefill", "Cold Prefill"],
+                ["concurrency", "Concurrency"],
+                ["c4", "Staggered C4"],
+              ]
+                .map(
+                  ([k, lbl]) =>
+                    `<button class="seg-btn ${chartMode === k ? "active" : ""}" data-mode="${k}">${lbl}</button>`
+                )
+                .join("")}
+            </div>
+          </div>
+          <div class="chart-svg-slot" data-chart-svg="${esc(modelFamily)}"></div>
+          <div class="chart-legend" data-chart-legend="${esc(modelFamily)}"></div>
+        </div>`
+      : "";
+
+    return `<section class="model-card hud-card">
+      <div class="model-card-header">
+        <div class="model-card-title-wrap">
+          <h3 class="model-card-title">${esc(modelFamily)}</h3>
+          ${memRange ? `<span class="mem-pill">${esc(memRange)}</span>` : ""}
+          <span class="mem-pill">${esc(hwShort)}</span>
+        </div>
+        <div class="model-card-actions">
+          <button class="chart-toggle-btn ${chartOpen ? "open" : ""}" data-toggle-chart="${esc(modelFamily)}" type="button">
+            ${chartOpen ? "Hide Charts ▴" : "Charts ▾"}
+          </button>
+        </div>
+      </div>
+      ${chartPanel}
+      <div class="table-scroll">
+        <table class="leaderboard-table">
+          <thead>
+            <tr>
+              <th class="col-rank">#</th>
+              ${thHtml("engine", "Engine &amp; Fidelity", "", false)}
+              ${thHtml("composite", "SparkIndex", "/ 100")}
+              ${thHtml("quality", "Quality", "tasks")}
+              ${thHtml("c4_wall", "Stag. C4", "wall (s)")}
+              ${thHtml("decode_code", "Code", "tok/s")}
+              ${thHtml("decode_prose", "Prose", "tok/s")}
+              ${thHtml("decode_structured", "Struct", "tok/s")}
+              ${thHtml("prefill_32k", "Prefill 32K", "tok/s")}
+              ${thHtml("replay_32k", "Replay 32K", "TTFT (s)")}
+              ${thHtml("c8_agg", "C8 Agg", "tok/s")}
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </section>`;
+  }
+
+  function render() {
+    const root = $("leaderboardRoot");
+    const runs = filteredRuns();
+    if (!runs.length) {
+      root.innerHTML = `<div class="hud-card empty-state">No benchmark runs match your current filters.</div>`;
+      return;
+    }
+
+    // Group by tier (preserving tier order from leaderboard.json), then by model_family
+    const tiersToRender = [];
+    for (const tierMeta of state.data.tiers) {
+      const tierRuns = runs.filter((r) => r.tp_tier === tierMeta.id);
+      if (!tierRuns.length) continue;
+      const byModel = new Map();
+      for (const r of tierRuns) {
+        if (!byModel.has(r.model_family)) byModel.set(r.model_family, []);
+        byModel.get(r.model_family).push(r);
+      }
+      tiersToRender.push({ tierMeta, byModel });
+    }
+
+    root.innerHTML = tiersToRender
+      .map(({ tierMeta, byModel }) => {
+        const isTp1 = tierMeta.id.startsWith("tp1");
+        const desc = TIER_DESCRIPTIONS[tierMeta.id] || `Min ${tierMeta.min_memory_gb} GB memory`;
+        const modelsHtml = [...byModel.entries()].map(([mf, mRuns]) => renderModelCard(mf, mRuns)).join("");
+        return `<div class="tier-group">
+          <div class="tier-header">
+            <div class="tier-title-wrap">
+              <span class="tp-pill ${isTp1 ? "tp1" : ""}">${esc(tierMeta.label)}</span>
+              <span class="tier-sub">${esc(desc)}</span>
+            </div>
+          </div>
+          ${modelsHtml}
+        </div>`;
+      })
+      .join("");
+
+    // Bind row clicks -> drawer
+    root.querySelectorAll("tr[data-id]").forEach((tr) => {
       tr.addEventListener("click", () => {
         const run = state.data.runs.find((x) => x.id === tr.dataset.id);
         if (run) openDrawer(run);
       });
     });
+
+    // Bind column header sort
+    root.querySelectorAll("th.sortable").forEach((th) => {
+      th.addEventListener("click", () => {
+        const key = th.dataset.sort;
+        const lowerIsBetter = key === "replay_32k" || key === "c4_wall" || key === "engine";
+        if (state.sortKey === key) {
+          state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
+        } else {
+          state.sortKey = key;
+          state.sortDir = lowerIsBetter ? "asc" : "desc";
+        }
+        render();
+      });
+    });
+
+    // Bind chart toggles
+    root.querySelectorAll("[data-toggle-chart]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mf = btn.dataset.toggleChart;
+        if (state.openCharts.has(mf)) state.openCharts.delete(mf);
+        else state.openCharts.add(mf);
+        render();
+      });
+    });
+
+    // Render any open per-model charts
+    for (const { byModel } of tiersToRender) {
+      for (const [mf, mRuns] of byModel.entries()) {
+        if (!state.openCharts.has(mf)) continue;
+        const tabWrap = root.querySelector(`[data-chart-tabs="${CSS.escape(mf)}"]`);
+        if (tabWrap) {
+          tabWrap.addEventListener("click", (e) => {
+            const b = e.target.closest(".seg-btn");
+            if (!b) return;
+            state.chartModeByModel.set(mf, b.dataset.mode);
+            render();
+          });
+        }
+        drawModelChart(mf, sortRuns(mRuns));
+      }
+    }
   }
 
-  /* ---------------- Charts (Pure Responsive SVG) ---------------- */
+  /* ---------------- Per-Model SVG Charts ---------------- */
 
   function showTooltip(e, html) {
     const tip = $("tooltip");
@@ -478,35 +554,39 @@
     $("tooltip").hidden = true;
   }
 
-  function renderChart(runs) {
-    const container = $("chartContainer");
-    const legend = $("chartLegend");
-    const scopeLabel = state.family === "all" ? "All model families" : state.family;
+  function bindTooltips(container) {
+    container.querySelectorAll(".chart-hit").forEach((el) => {
+      el.style.cursor = "pointer";
+      el.addEventListener("mousemove", (e) => showTooltip(e, el.dataset.tip));
+      el.addEventListener("mouseleave", hideTooltip);
+    });
+  }
 
-    if (!runs.length) {
-      container.innerHTML = `<div style="padding:48px;text-align:center;color:var(--text-muted)">No runs to chart.</div>`;
-      legend.innerHTML = "";
-      return;
-    }
+  function drawModelChart(modelFamily, runs) {
+    const slot = document.querySelector(`[data-chart-svg="${CSS.escape(modelFamily)}"]`);
+    const legend = document.querySelector(`[data-chart-legend="${CSS.escape(modelFamily)}"]`);
+    const caption = document.querySelector(`[data-chart-caption="${CSS.escape(modelFamily)}"]`);
+    if (!slot) return;
 
-    if (state.chartType === "composite") {
-      $("chartSubtitle").textContent = `${scopeLabel} · SparkIndex 5-pillar stacked breakdown (0–100, higher is better)`;
-      renderCompositeChart(container, legend, runs);
-    } else if (state.chartType === "decode") {
-      $("chartSubtitle").textContent = `${scopeLabel} · Median single-stream decode throughput (tok/s, higher is better)`;
-      renderDecodeChart(container, legend, runs);
-    } else if (state.chartType === "prefill") {
-      $("chartSubtitle").textContent = `${scopeLabel} · Cold prefill throughput across 8K–256K prompt depths (tok/s, higher is better)`;
-      renderLineChart(container, legend, runs, {
+    const mode = state.chartModeByModel.get(modelFamily) || "composite";
+    if (mode === "composite") {
+      caption.textContent = "SparkIndex 5-pillar breakdown (0–100, higher is better)";
+      renderCompositeChart(slot, legend, runs);
+    } else if (mode === "decode") {
+      caption.textContent = "Median single-stream decode throughput (tok/s, higher is better)";
+      renderDecodeChart(slot, legend, runs);
+    } else if (mode === "prefill") {
+      caption.textContent = "Cold prefill throughput across 8K–256K prompt depths (tok/s, higher is better)";
+      renderLineChart(slot, legend, runs, {
         xKeys: ["8192", "32768", "65536", "131072", "262144"],
         xLabels: ["8K", "32K", "64K", "128K", "256K"],
         getVal: (r, k) => r.metrics.prefill[k]?.cold_tokens_s ?? null,
         unit: "tok/s",
         formatY: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}K` : String(Math.round(v))),
       });
-    } else if (state.chartType === "concurrency") {
-      $("chartSubtitle").textContent = `${scopeLabel} · RigMark concurrency aggregate throughput across 1–8 simultaneous requests (tok/s, higher is better)`;
-      renderLineChart(container, legend, runs, {
+    } else if (mode === "concurrency") {
+      caption.textContent = "RigMark concurrency aggregate throughput across C1–C8 (tok/s, higher is better)";
+      renderLineChart(slot, legend, runs, {
         xKeys: ["1", "2", "4", "8"],
         xLabels: ["C1", "C2", "C4", "C8"],
         getVal: (r, k) => r.metrics.concurrency[k]?.aggregate_tokens_s ?? null,
@@ -514,19 +594,24 @@
         formatY: (v) => String(Math.round(v)),
       });
     } else {
-      $("chartSubtitle").textContent = `${scopeLabel} · Staggered C4 (4×16K cold arrivals, 1s apart) median wall time (seconds, lower is better)`;
-      renderC4Chart(container, legend, runs);
+      caption.textContent = "Staggered C4 (4×16K cold arrivals, 1s apart) median wall time (seconds, lower is better)";
+      renderC4Chart(slot, legend, runs);
     }
+  }
+
+  function shortEngineLabel(r) {
+    const base = r.model_display !== r.model_family ? `${r.engine_display} (${r.model_display})` : r.engine_display;
+    return base.length > 30 ? base.slice(0, 29) + "…" : base;
   }
 
   function renderCompositeChart(container, legend, runs) {
     const sorted = [...runs].sort((a, b) => (b.composite?.total || 0) - (a.composite?.total || 0));
-    const rowH = 38;
-    const padL = 235;
-    const padR = 86;
-    const padT = 16;
-    const padB = 28;
-    const W = 940;
+    const rowH = 34;
+    const padL = 220;
+    const padR = 76;
+    const padT = 10;
+    const padB = 24;
+    const W = 920;
     const H = padT + sorted.length * rowH + padB;
     const plotW = W - padL - padR;
 
@@ -534,15 +619,13 @@
     for (let v = 0; v <= 100; v += 20) {
       const x = padL + (v / 100) * plotW;
       svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border)" stroke-dasharray="${v === 0 ? "" : "3,4"}" />`;
-      svg += `<text x="${x}" y="${H - 8}" text-anchor="middle" fill="var(--text-dim)" font-size="11" font-family="var(--font-mono)">${v}</text>`;
+      svg += `<text x="${x}" y="${H - 6}" text-anchor="middle" fill="var(--text-dim)" font-size="10.5" font-family="var(--font-mono)">${v}</text>`;
     }
 
     sorted.forEach((r, idx) => {
       const y0 = padT + idx * rowH;
       const fidIcon = FIDELITY_META[r.fidelity]?.icon || "";
-      const label = state.family === "all" ? `${r.engine_display} (${r.model_display})` : r.engine_display;
-      const shortLabel = label.length > 30 ? label.slice(0, 29) + "…" : label;
-      svg += `<text x="${padL - 12}" y="${y0 + 22}" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600">${esc(shortLabel)}</text>`;
+      svg += `<text x="${padL - 12}" y="${y0 + 20}" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600">${esc(shortEngineLabel(r))}</text>`;
 
       let cursorX = padL;
       PILLARS.forEach((p) => {
@@ -550,12 +633,12 @@
         if (val <= 0) return;
         const segW = (val / 100) * plotW;
         const tip = `<strong>${r.engine_display}</strong> (${r.fidelity})<br>${p.label}: <span class='mono'>${fmt(val, 1)} / ${p.max}</span><br>Total SparkIndex: <span class='mono'>${fmt(r.composite.total, 1)}</span>`;
-        svg += `<rect class="chart-hit" data-tip="${esc(tip)}" x="${cursorX.toFixed(1)}" y="${y0 + 8}" width="${Math.max(1.5, segW - 1.5).toFixed(1)}" height="18" rx="3" fill="${p.color}" opacity="0.92" />`;
+        svg += `<rect class="chart-hit" data-tip="${esc(tip)}" x="${cursorX.toFixed(1)}" y="${y0 + 7}" width="${Math.max(1.5, segW - 1.5).toFixed(1)}" height="16" rx="3" fill="${p.color}" opacity="0.92" />`;
         cursorX += segW;
       });
 
       const fidColor = r.fidelity === "lossy" ? "var(--red)" : r.fidelity === "lossless" ? "var(--green-bright)" : "var(--cyan)";
-      svg += `<text x="${cursorX + 8}" y="${y0 + 21}" fill="var(--text)" font-size="12" font-weight="700" font-family="var(--font-mono)">${fmt(r.composite.total, 1)} <tspan fill="${fidColor}" font-size="10.5">${fidIcon}</tspan></text>`;
+      svg += `<text x="${cursorX + 8}" y="${y0 + 19}" fill="var(--text)" font-size="11.5" font-weight="700" font-family="var(--font-mono)">${fmt(r.composite.total, 1)} <tspan fill="${fidColor}" font-size="10">${fidIcon}</tspan></text>`;
     });
 
     svg += `</svg>`;
@@ -567,12 +650,12 @@
   }
 
   function renderDecodeChart(container, legend, runs) {
-    const rowH = 44;
-    const padL = 235;
-    const padR = 64;
-    const padT = 18;
-    const padB = 28;
-    const W = 940;
+    const rowH = 40;
+    const padL = 220;
+    const padR = 60;
+    const padT = 10;
+    const padB = 24;
+    const W = 920;
     const H = padT + runs.length * rowH + padB;
     const plotW = W - padL - padR;
 
@@ -597,23 +680,20 @@
       const val = (niceMax / 5) * i;
       const x = padL + (val / niceMax) * plotW;
       svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border)" stroke-dasharray="${i === 0 ? "" : "3,4"}" />`;
-      svg += `<text x="${x}" y="${H - 8}" text-anchor="middle" fill="var(--text-dim)" font-size="11" font-family="var(--font-mono)">${Math.round(val)}</text>`;
+      svg += `<text x="${x}" y="${H - 6}" text-anchor="middle" fill="var(--text-dim)" font-size="10.5" font-family="var(--font-mono)">${Math.round(val)}</text>`;
     }
 
     runs.forEach((r, idx) => {
       const y0 = padT + idx * rowH;
-      const label = state.family === "all" ? `${r.engine_display} (${r.model_display})` : r.engine_display;
-      const shortLabel = label.length > 30 ? label.slice(0, 29) + "…" : label;
-      svg += `<text x="${padL - 12}" y="${y0 + 23}" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600">${esc(shortLabel)}</text>`;
-
+      svg += `<text x="${padL - 12}" y="${y0 + 21}" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600">${esc(shortEngineLabel(r))}</text>`;
       workloads.forEach((wl, wi) => {
         const val = r.metrics.decode[wl.key]?.tokens_s;
         if (val == null) return;
-        const barY = y0 + 5 + wi * 11;
+        const barY = y0 + 4 + wi * 10;
         const barW = Math.max(2, (val / niceMax) * plotW);
-        svg += `<rect class="chart-hit" data-tip="${esc(`<strong>${r.engine_display}</strong><br>${r.model_display} · ${r.fidelity}<br>${wl.label}: <span class='mono'>${fmt(val, 2)} tok/s</span>`)}" x="${padL}" y="${barY}" width="${barW}" height="9" rx="3" fill="${wl.color}" opacity="0.92" />`;
+        svg += `<rect class="chart-hit" data-tip="${esc(`<strong>${r.engine_display}</strong><br>${wl.label}: <span class='mono'>${fmt(val, 2)} tok/s</span>`)}" x="${padL}" y="${barY}" width="${barW}" height="8" rx="3" fill="${wl.color}" opacity="0.92" />`;
         if (wi === 1) {
-          svg += `<text x="${padL + barW + 6}" y="${barY + 8}" fill="var(--text-muted)" font-size="10.5" font-family="var(--font-mono)">${fmt(val, 1)}</text>`;
+          svg += `<text x="${padL + barW + 6}" y="${barY + 7}" fill="var(--text-muted)" font-size="10" font-family="var(--font-mono)">${fmt(val, 1)}</text>`;
         }
       });
     });
@@ -627,12 +707,12 @@
   }
 
   function renderLineChart(container, legend, runs, cfg) {
-    const W = 940;
-    const H = 310;
-    const padL = 68;
-    const padR = 32;
-    const padT = 22;
-    const padB = 38;
+    const W = 920;
+    const H = 250;
+    const padL = 62;
+    const padR = 28;
+    const padT = 16;
+    const padB = 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
@@ -648,38 +728,35 @@
       const val = (niceMax / 4) * i;
       const y = yAt(val);
       svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-dasharray="${i === 0 ? "" : "3,4"}" />`;
-      svg += `<text x="${padL - 10}" y="${y + 4}" text-anchor="end" fill="var(--text-dim)" font-size="11" font-family="var(--font-mono)">${cfg.formatY(val)}</text>`;
+      svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text-dim)" font-size="10.5" font-family="var(--font-mono)">${cfg.formatY(val)}</text>`;
     }
 
     cfg.xLabels.forEach((lbl, i) => {
       const x = xAt(i);
-      svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="var(--border)" opacity="0.45" />`;
-      svg += `<text x="${x}" y="${H - 12}" text-anchor="middle" fill="var(--text-muted)" font-size="12" font-family="var(--font-mono)">${lbl}</text>`;
+      svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="var(--border)" opacity="0.4" />`;
+      svg += `<text x="${x}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-family="var(--font-mono)">${lbl}</text>`;
     });
 
     runs.forEach((r) => {
       const pts = [];
       cfg.xKeys.forEach((k, i) => {
         const v = cfg.getVal(r, k);
-        if (v !== null) pts.push({ i, k, label: cfg.xLabels[i], v, x: xAt(i), y: yAt(v) });
+        if (v !== null) pts.push({ label: cfg.xLabels[i], v, x: xAt(i), y: yAt(v) });
       });
       if (!pts.length) return;
       const c = colorFor(r);
       const d = pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
-      svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" opacity="0.92" />`;
+      svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" opacity="0.92" />`;
       pts.forEach((p) => {
-        const tip = `<strong>${r.engine_display}</strong> (${r.fidelity})<br>${r.model_display}<br>${p.label}: <span class='mono'>${fmt(p.v, 1)} ${cfg.unit}</span>`;
-        svg += `<circle class="chart-hit" data-tip="${esc(tip)}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="${c}" stroke="var(--bg-elevated-solid)" stroke-width="2" />`;
+        const tip = `<strong>${r.engine_display}</strong> (${r.fidelity})<br>${p.label}: <span class='mono'>${fmt(p.v, 1)} ${cfg.unit}</span>`;
+        svg += `<circle class="chart-hit" data-tip="${esc(tip)}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.2" fill="${c}" stroke="var(--bg-elevated-solid)" stroke-width="2" />`;
       });
     });
 
     svg += `</svg>`;
     container.innerHTML = svg;
     legend.innerHTML = runs
-      .map((r) => {
-        const lbl = state.family === "all" ? `${r.engine_display} · ${r.model_display}` : r.engine_display;
-        return `<span class="legend-item"><span class="legend-dot" style="background:${colorFor(r)}"></span>${esc(lbl)}</span>`;
-      })
+      .map((r) => `<span class="legend-item"><span class="legend-dot" style="background:${colorFor(r)}"></span>${esc(shortEngineLabel(r))}</span>`)
       .join("");
     bindTooltips(container);
   }
@@ -687,12 +764,12 @@
   function renderC4Chart(container, legend, runs) {
     const valid = runs.filter((r) => r.metrics.c4?.median_wall_s != null);
     const sorted = [...valid].sort((a, b) => a.metrics.c4.median_wall_s - b.metrics.c4.median_wall_s);
-    const rowH = 38;
-    const padL = 235;
-    const padR = 138;
-    const padT = 16;
-    const padB = 28;
-    const W = 940;
+    const rowH = 34;
+    const padL = 220;
+    const padR = 135;
+    const padT = 10;
+    const padB = 24;
+    const W = 920;
     const H = padT + sorted.length * rowH + padB;
     const plotW = W - padL - padR;
 
@@ -704,7 +781,7 @@
       const val = (niceMax / 4) * i;
       const x = padL + (val / niceMax) * plotW;
       svg += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="var(--border)" stroke-dasharray="${i === 0 ? "" : "3,4"}" />`;
-      svg += `<text x="${x}" y="${H - 8}" text-anchor="middle" fill="var(--text-dim)" font-size="11" font-family="var(--font-mono)">${Math.round(val)}s</text>`;
+      svg += `<text x="${x}" y="${H - 6}" text-anchor="middle" fill="var(--text-dim)" font-size="10.5" font-family="var(--font-mono)">${Math.round(val)}s</text>`;
     }
 
     sorted.forEach((r, idx) => {
@@ -713,28 +790,18 @@
       const gap = r.metrics.c4.max_gap_s;
       const inc = !r.metrics.c4.all_complete;
       const c = colorFor(r);
-      const label = state.family === "all" ? `${r.engine_display} (${r.model_display})` : r.engine_display;
-      const shortLabel = label.length > 30 ? label.slice(0, 29) + "…" : label;
       const barW = Math.max(4, (wall / niceMax) * plotW);
 
-      const tip = `<strong>${r.engine_display}</strong><br>Median wall: <span class='mono'>${fmt(wall, 2)} s</span><br>Worst visible stall gap: <span class='mono'>${fmt(gap, 2)} s</span>${inc ? "<br><em>Incomplete visible stream on measured rounds</em>" : ""}`;
-      svg += `<text x="${padL - 12}" y="${y0 + 21}" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600">${esc(shortLabel)}</text>`;
-      svg += `<rect class="chart-hit" data-tip="${esc(tip)}" x="${padL}" y="${y0 + 7}" width="${barW}" height="20" rx="5" fill="${c}" opacity="${inc ? "0.55" : "0.9"}" />`;
-      svg += `<text x="${padL + barW + 8}" y="${y0 + 21}" fill="var(--text-muted)" font-size="11.5" font-family="var(--font-mono)">${fmt(wall, 2)}s${inc ? "*" : ""} <tspan fill="var(--text-dim)">(gap ${fmt(gap, 2)}s)</tspan></text>`;
+      const tip = `<strong>${r.engine_display}</strong><br>Median wall: <span class='mono'>${fmt(wall, 2)} s</span><br>Max visible gap: <span class='mono'>${fmt(gap, 2)} s</span>${inc ? "<br><em>Incomplete visible stream</em>" : ""}`;
+      svg += `<text x="${padL - 12}" y="${y0 + 19}" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600">${esc(shortEngineLabel(r))}</text>`;
+      svg += `<rect class="chart-hit" data-tip="${esc(tip)}" x="${padL}" y="${y0 + 6}" width="${barW}" height="18" rx="4" fill="${c}" opacity="${inc ? "0.55" : "0.9"}" />`;
+      svg += `<text x="${padL + barW + 8}" y="${y0 + 19}" fill="var(--text-muted)" font-size="11" font-family="var(--font-mono)">${fmt(wall, 2)}s${inc ? "*" : ""} <tspan fill="var(--text-dim)">(gap ${fmt(gap, 2)}s)</tspan></text>`;
     });
 
     svg += `</svg>`;
     container.innerHTML = svg;
-    legend.innerHTML = `<span class="legend-item">Sorted fastest to slowest · shorter bar = faster completion of 4 staggered 16K-token streams</span>`;
+    legend.innerHTML = `<span class="legend-item">Lower is better · 4×16K cold arrivals staggered 1s apart</span>`;
     bindTooltips(container);
-  }
-
-  function bindTooltips(container) {
-    container.querySelectorAll(".chart-hit").forEach((el) => {
-      el.style.cursor = "pointer";
-      el.addEventListener("mousemove", (e) => showTooltip(e, el.dataset.tip));
-      el.addEventListener("mouseleave", hideTooltip);
-    });
   }
 
   /* ---------------- Detail Drawer ---------------- */
@@ -742,16 +809,15 @@
   function openDrawer(r) {
     const m = r.metrics;
     const app = r.appliance || {};
-    $("drawerEyebrow").textContent = `${r.model_family} · ${r.date} · SUITE ${r.suite}`;
+    $("drawerEyebrow").textContent = `${r.tp_tier_label} · ${r.model_family} · ${r.date} · SUITE ${r.suite}`;
     $("drawerTitle").textContent = `${r.engine_display} — ${r.model_display}`;
-    $("drawerSub").textContent = `${r.hardware_short} · ${r.precision_short} · effort=${r.effort}`;
+    $("drawerSub").textContent = `${r.hardware_short} · ${r.memory_range} · effort=${r.effort}`;
 
     const sections = [];
 
-    // SparkIndex + Fidelity hero card
     sections.push(`<div class="drawer-score-card">
-      ${renderRingSvg(r.composite.total, colorFor(r), 76)}
-      <div style="display:flex;flex-direction:column;gap:10px">
+      ${renderRingSvg(r.composite.total, colorFor(r), 74)}
+      <div style="display:flex;flex-direction:column;gap:9px">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           ${fidelityBadge(r, true)}
           ${m.cold_cache_verified ? `<span class="badge-verified-sm">Cold Cache ✓</span>` : ""}
@@ -760,7 +826,7 @@
           ${PILLARS.map(
             (p) => `<div class="pillar-mini">
             <div class="pillar-mini-k">${p.label.split(" ")[0]}</div>
-            <div class="pillar-mini-v" style="color:${p.color}">${fmt(r.composite.pillars[p.key], 1)}<span style="font-size:0.65rem;color:var(--text-dim)">/${p.max}</span></div>
+            <div class="pillar-mini-v" style="color:${p.color}">${fmt(r.composite.pillars[p.key], 1)}<span style="font-size:0.64rem;color:var(--text-dim)">/${p.max}</span></div>
           </div>`
           ).join("")}
         </div>
@@ -775,12 +841,8 @@
     }
 
     const links = [];
-    if (r.card_url) {
-      links.push(`<a class="btn btn-ghost" href="${esc(r.card_url)}" target="_blank" rel="noopener">View Scorecard (CARD.md) ↗</a>`);
-    }
-    if (r.source_url) {
-      links.push(`<a class="btn btn-ghost" href="${esc(r.source_url)}" target="_blank" rel="noopener">Source Repo &amp; Receipts ↗</a>`);
-    }
+    if (r.card_url) links.push(`<a class="btn btn-ghost" href="${esc(r.card_url)}" target="_blank" rel="noopener">View Scorecard (CARD.md) ↗</a>`);
+    if (r.source_url) links.push(`<a class="btn btn-ghost" href="${esc(r.source_url)}" target="_blank" rel="noopener">Source Repo &amp; Receipts ↗</a>`);
     links.push(`<a class="btn btn-ghost" href="https://github.com/Enntity/sparkmodelbench/tree/main/leaderboard/runs/${esc(r.id)}" target="_blank" rel="noopener">Raw result.json ↗</a>`);
     sections.push(`<div class="drawer-links">${links.join("")}</div>`);
 
@@ -950,6 +1012,21 @@
     document.body.style.overflow = "";
   }
 
+  function openAboutModal(scrollToSubmit = false) {
+    $("modalBackdrop").hidden = false;
+    $("aboutModal").hidden = false;
+    document.body.style.overflow = "hidden";
+    if (scrollToSubmit) {
+      $("modalSubmitSection").scrollIntoView({ behavior: "smooth" });
+    }
+  }
+
+  function closeAboutModal() {
+    $("aboutModal").hidden = true;
+    $("modalBackdrop").hidden = true;
+    document.body.style.overflow = "";
+  }
+
   function initTheme() {
     const saved = localStorage.getItem("smb-theme");
     if (saved === "light" || saved === "dark") {
@@ -962,19 +1039,20 @@
     });
   }
 
-  function render() {
-    const runs = filteredRuns();
-    renderPodium(runs);
-    renderChart(runs);
-    renderTable(runs);
-  }
-
   async function boot() {
     initTheme();
     $("drawerClose").addEventListener("click", closeDrawer);
     $("drawerBackdrop").addEventListener("click", closeDrawer);
+    $("openAboutBtn").addEventListener("click", () => openAboutModal(false));
+    $("footerAboutBtn").addEventListener("click", () => openAboutModal(false));
+    $("openSubmitBtn").addEventListener("click", () => openAboutModal(true));
+    $("modalClose").addEventListener("click", closeAboutModal);
+    $("modalBackdrop").addEventListener("click", closeAboutModal);
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeDrawer();
+      if (e.key === "Escape") {
+        closeDrawer();
+        closeAboutModal();
+      }
     });
 
     try {
@@ -982,11 +1060,10 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       state.data = await res.json();
       assignColors(state.data.runs);
-      initKPIs();
-      initFilters();
+      initToolbar();
       render();
     } catch (err) {
-      $("tableBody").innerHTML = `<tr><td colspan="12" style="padding:36px;text-align:center;color:var(--red)">Failed to load leaderboard data: ${esc(err.message)}</td></tr>`;
+      $("leaderboardRoot").innerHTML = `<div class="hud-card empty-state" style="color:var(--red)">Failed to load leaderboard data: ${esc(err.message)}</div>`;
     }
   }
 
