@@ -3,6 +3,7 @@
 """Validate leaderboard runs and compile site/data/leaderboard.json."""
 import argparse
 import json
+import math
 from pathlib import Path
 from statistics import median
 import sys
@@ -21,20 +22,105 @@ REQUIRED_ENTRY_FIELDS = (
     "hardware_short",
     "hardware_group",
     "precision_short",
+    "fidelity",
     "provenance",
 )
 VALID_PROVENANCE = {"enntity-verified", "community"}
+VALID_FIDELITY = {"lossless", "calibrated", "lossy"}
 
-
-def _median_or_none(values):
-    nums = [v for v in values if isinstance(v, (int, float))]
-    return round(median(nums), 3) if nums else None
+SCORING_WEIGHTS = {
+    "quality": 30,
+    "c4": 25,
+    "prefill": 20,
+    "decode": 15,
+    "concurrency": 10,
+}
 
 
 def _round(v, digits=2):
     if v is None:
         return None
     return round(v, digits)
+
+
+def _geomean(values):
+    nums = [v for v in values if isinstance(v, (int, float)) and v > 0]
+    if not nums:
+        return None
+    return math.exp(sum(math.log(x) for x in nums) / len(nums))
+
+
+def compute_composite(metrics):
+    """Compute transparent 0-100 SparkIndex composite score with 5 pillars.
+
+    Pillars (fixed engineering anchors so scores stay stable across additions):
+      - Quality & Gates (30 pts): 22 * (quality pass rate) + 8 * (decode gates rate)
+      - Real-World Staggered C4 (25 pts): 17 * min(1, 20s / wall_s)
+            + 5 * min(1, 1.5s / max_gap_s) + 3 if all 4 streams complete
+      - Long-Context Prefill & Replay (20 pts): 12 * min(1, geomean(8K..128K) / 6000)
+            + 8 * min(1, 0.20s / replay_32k_ttft_s)
+      - Interactive Decode (15 pts): 15 * min(1, geomean(code, prose, struct) / 100)
+      - Multi-Stream Concurrency (10 pts): 10 * min(1, (0.4*C4 + 0.6*C8) / 220)
+    """
+    # 1. Quality & Output Integrity (30)
+    q = metrics["quality"]
+    q_rate = (q["passed"] / q["total"]) if q["total"] else 0.0
+    g_rate = (metrics["gates_passed"] / metrics["gates_total"]) if metrics["gates_total"] else 0.0
+    p_quality = 22.0 * q_rate + 8.0 * g_rate
+
+    # 2. Real-World Staggered C4 (25)
+    c4 = metrics["c4"]
+    if c4 and c4.get("median_wall_s"):
+        wall_pts = 17.0 * min(1.0, 20.0 / max(c4["median_wall_s"], 1.0))
+        gap = c4.get("max_gap_s")
+        gap_pts = 5.0 * min(1.0, 1.5 / max(gap, 0.1)) if gap is not None else 0.0
+        comp_pts = 3.0 if c4.get("all_complete") else 0.0
+        p_c4 = wall_pts + gap_pts + comp_pts
+    else:
+        p_c4 = 0.0
+
+    # 3. Long-Context Prefill & Prefix Replay (20)
+    pf = metrics["prefill"]
+    cold_vals = [
+        pf[d]["cold_tokens_s"]
+        for d in ("8192", "32768", "65536", "131072")
+        if d in pf and not pf[d].get("skip") and pf[d].get("cold_tokens_s")
+    ]
+    cold_gm = _geomean(cold_vals)
+    cold_pts = 12.0 * min(1.0, cold_gm / 6000.0) if cold_gm else 0.0
+    rep32 = pf.get("32768", {}).get("replay_ttft_s")
+    if rep32 is None:
+        rep32 = pf.get("8192", {}).get("replay_ttft_s")
+    replay_pts = 8.0 * min(1.0, 0.20 / max(rep32, 0.01)) if rep32 is not None else 0.0
+    p_prefill = cold_pts + replay_pts
+
+    # 4. Interactive Decode (15)
+    dec = metrics["decode"]
+    dec_gm = _geomean([dec.get(k, {}).get("tokens_s") for k in ("code", "prose", "structured")])
+    p_decode = 15.0 * min(1.0, dec_gm / 100.0) if dec_gm else 0.0
+
+    # 5. Multi-Stream Concurrency (10)
+    conc = metrics["concurrency"]
+    c4_agg = conc.get("4", {}).get("aggregate_tokens_s")
+    c8_agg = conc.get("8", {}).get("aggregate_tokens_s")
+    if c4_agg is not None and c8_agg is not None:
+        p_conc = 10.0 * min(1.0, (0.4 * c4_agg + 0.6 * c8_agg) / 220.0)
+    elif c8_agg is not None:
+        p_conc = 10.0 * min(1.0, c8_agg / 220.0)
+    else:
+        p_conc = 0.0
+
+    total = p_quality + p_c4 + p_prefill + p_decode + p_conc
+    return {
+        "total": round(total, 1),
+        "pillars": {
+            "quality": round(p_quality, 1),
+            "c4": round(p_c4, 1),
+            "prefill": round(p_prefill, 1),
+            "decode": round(p_decode, 1),
+            "concurrency": round(p_conc, 1),
+        },
+    }
 
 
 def load_and_validate_run(run_dir: Path):
@@ -60,6 +146,9 @@ def load_and_validate_run(run_dir: Path):
 
     if entry.get("provenance") not in VALID_PROVENANCE:
         errors.append(f"{run_dir.name}: invalid provenance '{entry.get('provenance')}'")
+
+    if entry.get("fidelity") not in VALID_FIDELITY:
+        errors.append(f"{run_dir.name}: invalid fidelity '{entry.get('fidelity')}' (expected {sorted(VALID_FIDELITY)})")
 
     if "lanes" not in result or "appliance" not in result:
         errors.append(f"{run_dir.name}: result.json missing 'lanes' or 'appliance'")
@@ -199,6 +288,18 @@ def load_and_validate_run(run_dir: Path):
             "stream_ttft_s": _round(row.get("stream_ttft_s"), 2),
         }
 
+    metrics = {
+        "decode": decode,
+        "gates_passed": gates_passed,
+        "gates_total": gates_total,
+        "prefill": prefill,
+        "cold_cache_verified": any_prefill and cold_cache_verified_all,
+        "c4": c4_summary,
+        "quality": quality_summary,
+        "concurrency": concurrency,
+    }
+    composite = compute_composite(metrics)
+
     compiled = {
         "id": entry["id"],
         "date": entry["date"],
@@ -210,6 +311,8 @@ def load_and_validate_run(run_dir: Path):
         "hardware_short": entry["hardware_short"],
         "hardware_group": entry["hardware_group"],
         "precision_short": entry["precision_short"],
+        "fidelity": entry["fidelity"],
+        "fidelity_label": entry.get("fidelity_label", ""),
         "provenance": entry["provenance"],
         "source_url": entry.get("source_url", ""),
         "card_url": entry.get("card_url", ""),
@@ -222,16 +325,8 @@ def load_and_validate_run(run_dir: Path):
         "context_limit": appliance.get("context_limit"),
         "errors": result.get("errors", {}),
         "appliance": appliance,
-        "metrics": {
-            "decode": decode,
-            "gates_passed": gates_passed,
-            "gates_total": gates_total,
-            "prefill": prefill,
-            "cold_cache_verified": any_prefill and cold_cache_verified_all,
-            "c4": c4_summary,
-            "quality": quality_summary,
-            "concurrency": concurrency,
-        },
+        "composite": composite,
+        "metrics": metrics,
     }
     return compiled, errors
 
@@ -254,20 +349,15 @@ def build(check_only=False):
             print(f"VALIDATION ERROR: {err}", file=sys.stderr)
         return 1
 
-    # Sort deterministically: model_family, then code decode desc
-    runs.sort(
-        key=lambda r: (
-            r["model_family"],
-            -(r["metrics"]["decode"].get("code", {}).get("tokens_s") or 0),
-        )
-    )
+    runs.sort(key=lambda r: (-r["composite"]["total"], r["id"]))
 
     families = sorted({r["model_family"] for r in runs})
     hardware_groups = sorted({r["hardware_group"] for r in runs})
 
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
+        "scoring_weights": SCORING_WEIGHTS,
         "run_count": len(runs),
         "model_families": families,
         "hardware_groups": hardware_groups,
