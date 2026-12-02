@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 (() => {
   const PILLARS = [
-    { key: "quality", label: "Quality & Gates", max: 30, color: "#34d399" },
-    { key: "c4", label: "Staggered C4", max: 25, color: "#00e5ff" },
-    { key: "prefill", label: "Prefill & Replay", max: 20, color: "#a78bfa" },
-    { key: "decode", label: "Decode", max: 15, color: "#ff9f1c" },
-    { key: "concurrency", label: "Concurrency", max: 10, color: "#f472b6" },
+    { key: "quality", label: "Quality & Gates", short: "Qual", max: 25, color: "#34d399" },
+    { key: "fidelity", label: "Recall & Fidelity", short: "Fid", max: 20, color: "#2dd4bf" },
+    { key: "c4", label: "Staggered C4", short: "C4", max: 20, color: "#00e5ff" },
+    { key: "prefill", label: "Prefill & Replay", short: "Prefill", max: 15, color: "#a78bfa" },
+    { key: "decode", label: "Decode", short: "Decode", max: 12, color: "#ff9f1c" },
+    { key: "concurrency", label: "Concurrency", short: "Conc", max: 8, color: "#f472b6" },
   ];
 
   const FIDELITY_META = {
@@ -45,6 +46,13 @@
   function fmtInt(v) {
     if (v === null || v === undefined || Number.isNaN(v)) return "—";
     return Math.round(Number(v)).toLocaleString("en-US");
+  }
+
+  function fmtSigned(v, digits = 4) {
+    if (v === null || v === undefined || Number.isNaN(v)) return "—";
+    const n = Number(v);
+    if (Math.abs(n) < Math.pow(10, -digits) / 2) return `0.${"0".repeat(digits)}`;
+    return `${n > 0 ? "+" : "−"}${Math.abs(n).toFixed(digits)}`;
   }
 
   function fmtCtx(v) {
@@ -103,6 +111,16 @@
         return `${run.engine_display} ${run.model_display}`.toLowerCase();
       case "quality":
         return m.quality.total ? m.quality.passed / m.quality.total : -1;
+      case "needles":
+        return m.needles?.total ? m.needles.passed / m.needles.total : -1;
+      case "fidelity_nll": {
+        const f = m.fidelity;
+        if (!f || !f.supported) return null;
+        const ds = f.short_delta_nll != null ? Math.abs(f.short_delta_nll) : null;
+        const dl = f.long_32k_delta_nll != null ? Math.abs(f.long_32k_delta_nll) : null;
+        if (ds != null && dl != null) return Math.max(ds, dl);
+        return dl ?? ds;
+      }
       case "c4_wall":
         return m.c4?.median_wall_s ?? null;
       case "decode_code":
@@ -310,6 +328,35 @@
         const c4Inc = m.c4 && !m.c4.all_complete;
         const c8 = m.concurrency["8"]?.aggregate_tokens_s ?? null;
 
+        const ndl = m.needles;
+        let ndlHtml = `<span class="metric-main">—</span>`;
+        if (ndl && ndl.total) {
+          const ndlCls = ndl.passed === ndl.total ? "badge-pass" : ndl.passed / ndl.total >= 0.85 ? "badge-partial" : "badge-fail";
+          const skipTag = ndl.depths_run < ndl.depths_total ? `<div class="metric-sub">${ndl.depths_run}/${ndl.depths_total} depths</div>` : `<div class="metric-sub">16K–128K</div>`;
+          ndlHtml = `<span class="badge ${ndlCls}" title="2-hop long-context needle retrieval">${ndl.passed}/${ndl.total}</span>${skipTag}`;
+        }
+
+        const fid = m.fidelity;
+        let fidHtml = `<span class="metric-main">—</span>`;
+        if (fid) {
+          if (fid.supported) {
+            const has32 = fid.long_32k_status === "verified";
+            const dShort = fid.short_delta_nll;
+            const dLong = fid.long_32k_delta_nll;
+            const mainDelta = has32
+              ? (Math.abs(dLong ?? 0) >= Math.abs(dShort ?? 0) ? dLong : dShort)
+              : dShort;
+            const absDelta = mainDelta != null ? Math.abs(mainDelta) : null;
+            const dCls = absDelta != null && absDelta <= 0.015 ? "badge-pass" : absDelta != null && absDelta <= 0.05 ? "badge-partial" : "badge-fail";
+            const dLbl = mainDelta != null ? (absDelta < 0.0005 ? "ref" : fmtSigned(mainDelta, 3)) : fmt(fid.short_nll, 3);
+            const subLbl = has32 ? `32K ✓` : fid.long_32k_status === "capped" ? `short only` : `short`;
+            const tip = `Short NLL ${fmt(fid.short_nll, 4)} (Δ ${fmtSigned(dShort, 4)})${has32 ? ` · 32K NLL ${fmt(fid.long_32k_nll, 4)} (Δ ${fmtSigned(dLong, 4)})` : ` · 32K ${fid.long_32k_status}`}`;
+            fidHtml = `<span class="badge ${dCls}" title="${esc(tip)}">${esc(dLbl)}</span><div class="metric-sub">${esc(subLbl)}</div>`;
+          } else {
+            fidHtml = `<span class="badge badge-neutral" title="${esc(fid.reason || "Prompt logprobs unsupported")}">unver</span><div class="metric-sub">no logprob</div>`;
+          }
+        }
+
         const variantTag = r.model_display !== modelFamily ? `<span class="badge badge-neutral">${esc(r.model_display)}</span>` : "";
 
         const bar = (val, max) =>
@@ -346,6 +393,8 @@
             <span class="badge ${qCls}">${qLabel}</span>
             ${q.total_wall_s ? `<div class="metric-sub">${fmt(q.total_wall_s, 1)}s</div>` : ""}
           </td>
+          <td class="num">${ndlHtml}</td>
+          <td class="num">${fidHtml}</td>
           <td class="num">
             <span class="metric-main ${showBest && c4 === bestC4 ? "metric-best" : ""}">${c4 !== null ? `${fmt(c4, 2)}s${c4Inc ? "*" : ""}` : "—"}</span>
             ${m.c4?.max_gap_s != null ? `<div class="metric-sub">gap ${fmt(m.c4.max_gap_s, 2)}s</div>` : ""}
@@ -432,7 +481,9 @@
               <th class="col-rank">#</th>
               ${thHtml("engine", "Engine &amp; Fidelity", "", false)}
               ${thHtml("composite", "SparkIndex", "/ 100")}
-              ${thHtml("quality", "Quality", "tasks")}
+              ${thHtml("quality", "Quality", "12 tasks")}
+              ${thHtml("needles", "Needles", "2-hop")}
+              ${thHtml("fidelity_nll", "Fidelity", "ΔNLL")}
               ${thHtml("c4_wall", "Stag. C4", "wall (s)")}
               ${thHtml("decode_code", "Code", "tok/s")}
               ${thHtml("decode_prose", "Prose", "tok/s")}
@@ -498,7 +549,7 @@
     root.querySelectorAll("th.sortable").forEach((th) => {
       th.addEventListener("click", () => {
         const key = th.dataset.sort;
-        const lowerIsBetter = key === "replay_32k" || key === "c4_wall" || key === "engine";
+        const lowerIsBetter = key === "replay_32k" || key === "c4_wall" || key === "engine" || key === "fidelity_nll";
         if (state.sortKey === key) {
           state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
         } else {
@@ -570,7 +621,7 @@
 
     const mode = state.chartModeByModel.get(modelFamily) || "composite";
     if (mode === "composite") {
-      caption.textContent = "SparkIndex 5-pillar breakdown (0–100, higher is better)";
+      caption.textContent = "SparkIndex v2 6-pillar breakdown (0–100 · 45% quality/recall/fidelity + 55% serving)";
       renderCompositeChart(slot, legend, runs);
     } else if (mode === "decode") {
       caption.textContent = "Median single-stream decode throughput (tok/s, higher is better)";
@@ -824,8 +875,8 @@
         </div>
         <div class="pillar-list">
           ${PILLARS.map(
-            (p) => `<div class="pillar-mini">
-            <div class="pillar-mini-k">${p.label.split(" ")[0]}</div>
+            (p) => `<div class="pillar-mini" title="${esc(p.label)}">
+            <div class="pillar-mini-k">${p.short || p.label.split(" ")[0]}</div>
             <div class="pillar-mini-v" style="color:${p.color}">${fmt(r.composite.pillars[p.key], 1)}<span style="font-size:0.64rem;color:var(--text-dim)">/${p.max}</span></div>
           </div>`
           ).join("")}
@@ -866,6 +917,75 @@
           </tbody>
         </table>
       </div>`);
+    }
+
+    if (m.needles && m.needles.depths) {
+      const nKeys = Object.keys(m.needles.depths).sort((a, b) => Number(a) - Number(b));
+      sections.push(`<div class="drawer-section">
+        <h3>Long-Context 2-Hop Needles (${m.needles.passed}/${m.needles.total} passed · ${fmt(m.needles.wall_s, 1)} s)</h3>
+        <table class="sub-table">
+          <thead><tr><th class="num">Target Depth</th><th class="num">Prompt Tokens</th><th>Passed</th><th class="num">Seconds</th></tr></thead>
+          <tbody>
+            ${nKeys
+              .map((k) => {
+                const d = m.needles.depths[k];
+                if (d.skip) {
+                  return `<tr><td class="num">${fmtInt(k)}</td><td colspan="3" style="color:var(--text-dim)">Skipped: ${esc(d.skip)}</td></tr>`;
+                }
+                const cls = d.passed === d.total ? "badge-pass" : d.passed > 0 ? "badge-partial" : "badge-fail";
+                return `<tr>
+                  <td class="num">${fmtInt(k)}</td>
+                  <td class="num">${fmtInt(d.prompt_tokens_median)}</td>
+                  <td><span class="badge ${cls}">${d.passed}/${d.total}</span></td>
+                  <td class="num">${fmt(d.wall_s, 1)}</td>
+                </tr>`;
+              })
+              .join("")}
+          </tbody>
+        </table>
+      </div>`);
+    }
+
+    if (m.fidelity) {
+      const f = m.fidelity;
+      if (f.supported) {
+        const lRow = f.long_32k_status === "verified"
+          ? `<tr>
+              <td>Long 32K (codebase)</td>
+              <td class="num">${fmtInt(f.long_32k_tokens)}</td>
+              <td class="num">${fmt(f.long_32k_nll, 4)}</td>
+              <td class="num">${fmt(f.long_32k_ppl, 3)}</td>
+              <td class="num">${fmtSigned(f.long_32k_delta_nll, 4)}</td>
+              <td><span class="badge badge-pass">Verified</span></td>
+            </tr>`
+          : `<tr>
+              <td>Long 32K (codebase)</td>
+              <td colspan="4" style="color:var(--text-dim)">${esc(f.long_32k_note || f.long_32k_status)}</td>
+              <td><span class="badge badge-partial">${esc(f.long_32k_status)}</span></td>
+            </tr>`;
+        sections.push(`<div class="drawer-section">
+          <h3>Distribution Fidelity · Prompt Logprobs (API: <code>${esc(f.api_mode)}</code> · corpus <code>${esc(f.corpus_sha256)}</code>)</h3>
+          <table class="sub-table">
+            <thead><tr><th>Bucket</th><th class="num">Scored Tokens</th><th class="num">Mean NLL</th><th class="num">PPL</th><th class="num">ΔNLL vs Ref</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Short mixed (46 chunks)</td>
+                <td class="num">${fmtInt(f.short_tokens)}</td>
+                <td class="num">${fmt(f.short_nll, 4)}</td>
+                <td class="num">${fmt(f.short_ppl, 3)}</td>
+                <td class="num">${fmtSigned(f.short_delta_nll, 4)}</td>
+                <td><span class="badge badge-pass">${f.short_non_finite ? `${f.short_non_finite} NaN` : "Verified"}</span></td>
+              </tr>
+              ${lRow}
+            </tbody>
+          </table>
+        </div>`);
+      } else {
+        sections.push(`<div class="drawer-section">
+          <h3>Distribution Fidelity · Prompt Logprobs</h3>
+          <div class="note-box">Prompt logprobs unavailable on this endpoint (45% conservative credit applied): <code>${esc(f.reason || "unsupported")}</code></div>
+        </div>`);
+      }
     }
 
     const decRows = ["code", "prose", "structured"].filter((k) => m.decode[k]);
