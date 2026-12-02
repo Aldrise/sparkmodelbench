@@ -118,8 +118,8 @@ def run_needles(base, model, key, context_limit, effort, settings):
         depth = int(spec["depth"])
         rows = int(spec["rows"])
         dkey = str(depth)
-        if context_limit and depth > context_limit:
-            depth_summary[dkey] = {"skip": f"context limit ({context_limit}) below {depth}"}
+        if context_limit and depth + max_tokens > context_limit:
+            depth_summary[dkey] = {"skip": f"context limit ({context_limit}) including output reserve"}
             continue
         d_passed = 0
         d_total = 0
