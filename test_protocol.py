@@ -174,7 +174,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertAlmostEqual(summary["short"]["mean_nll"], 1.0, places=5)
         self.assertAlmostEqual(summary["long_32k"]["mean_nll"], 1.0, places=5)
         self.assertAlmostEqual(summary["overall"]["mean_nll"], 1.0, places=5)
-        self.assertEqual(len(raw["chunks"]), 13)
+        self.assertEqual(len(raw["chunks"]), 47)
 
         with ThreadingHTTPServer(("127.0.0.1", 0), NoCompletionsServer) as server:
             t = threading.Thread(target=server.serve_forever, daemon=True)

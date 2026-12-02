@@ -36,7 +36,7 @@ def render(result):
         else:
             lines.extend(["| Bucket | Scored tokens | Mean NLL (nats) | Perplexity | Non-finite | Seconds |",
                           "|---|---:|---:|---:|---:|---:|"])
-            for label, key in (("Short mix (12 chunks)", "short"), ("Long 32K doc", "long_32k"), ("Overall", "overall")):
+            for label, key in (("Short mix", "short"), ("Long 32K doc", "long_32k"), ("Overall", "overall")):
                 row = fid.get(key)
                 if not row:
                     continue
