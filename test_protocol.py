@@ -10,7 +10,9 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from card import render
+from fidelity import measure_fidelity
 from field_guide import capture
+from needles import grade_answer, run_needles
 
 
 class ProtocolTest(unittest.TestCase):
@@ -120,6 +122,117 @@ class ProtocolTest(unittest.TestCase):
         result = dict(model="test", appliance=dict(hardware="cpu", serving_engine="fixture"),
                       suite="abc", comparison_id="one", portable=False, errors={}, lanes={})
         self.assertNotIn("concurrency", render(result))
+
+    def test_protocol_defaults_include_quality_12_fidelity_and_needles(self):
+        root = Path(__file__).resolve().parent
+        plan = json.loads((root / "protocol.json").read_text())
+        self.assertEqual(plan["version"], 2)
+        self.assertEqual(len(plan["quality_tasks"]), 12)
+        self.assertNotIn("arkade-add", plan["quality_tasks"])
+        self.assertTrue((root / plan["fidelity"]["corpus"]).is_file())
+        self.assertEqual(len(plan["needles"]["depths"]), 4)
+
+    def test_fidelity_scores_short_and_long_and_handles_unsupported(self):
+        class EchoServer(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                n = max(128, len(body["prompt"]) // 4)
+                lps = [None] + [-1.0] * (n - 1) + [-0.5]
+                resp = {"choices": [{"logprobs": {"token_logprobs": lps}}],
+                        "usage": {"prompt_tokens": n, "completion_tokens": 1}}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode())
+
+            def log_message(self, *args):
+                pass
+
+        class NoCompletionsServer(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b"not found")
+
+            def log_message(self, *args):
+                pass
+
+        root = Path(__file__).resolve().parent
+        corpus = root / "fidelity_corpus.json"
+        plan = json.loads((root / "protocol.json").read_text())["fidelity"]
+        with ThreadingHTTPServer(("127.0.0.1", 0), EchoServer) as server:
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                summary, raw = measure_fidelity(
+                    f"http://127.0.0.1:{server.server_port}", "test", "", corpus, 131072, False, plan)
+            finally:
+                server.shutdown()
+                t.join()
+        self.assertTrue(summary["supported"])
+        self.assertAlmostEqual(summary["short"]["mean_nll"], 1.0, places=5)
+        self.assertAlmostEqual(summary["long_32k"]["mean_nll"], 1.0, places=5)
+        self.assertAlmostEqual(summary["overall"]["mean_nll"], 1.0, places=5)
+        self.assertEqual(len(raw["chunks"]), 13)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), NoCompletionsServer) as server:
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                unsupported, _ = measure_fidelity(
+                    f"http://127.0.0.1:{server.server_port}", "test", "", corpus, 131072, False, plan)
+            finally:
+                server.shutdown()
+                t.join()
+        self.assertFalse(unsupported["supported"])
+        self.assertIn("404", unsupported["reason"])
+
+    def test_needles_grades_two_hop_and_skips_past_context_limit(self):
+        import re as _re
+
+        class OracleServer(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                prompt = body["messages"][0]["content"]
+                key = _re.search(r"for key (k\d{6})", prompt).group(1)
+                code = _re.search(rf"{key} -> (c\d{{6}})", prompt).group(1)
+                val = _re.search(rf"{code} = (\d{{8}})", prompt).group(1)
+                resp = {"choices": [{"message": {"content": f"<think>trace {code}</think>\n{val}"},
+                                     "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 200, "completion_tokens": 12}}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode())
+
+            def log_message(self, *args):
+                pass
+
+        settings = {"seed": 20261202,
+                    "depths": [{"depth": 16384, "rows": 20}, {"depth": 131072, "rows": 40}],
+                    "tables_per_depth": 1, "queries_per_table": 2, "max_tokens": 128}
+        with ThreadingHTTPServer(("127.0.0.1", 0), OracleServer) as server:
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                summary, raw = run_needles(
+                    f"http://127.0.0.1:{server.server_port}", "test", "", 65536, "low", settings)
+            finally:
+                server.shutdown()
+                t.join()
+        self.assertEqual(summary["passed"], 2)
+        self.assertEqual(summary["total"], 2)
+        self.assertIn("skip", summary["depths"]["131072"])
+        self.assertFalse(grade_answer("<think>answer is 12345678", "12345678")[0])
+        self.assertTrue(grade_answer("<think>wrong 99999999</think> 12345678", "12345678")[0])
+
+        card = render(dict(model="test", appliance=dict(hardware="cpu", serving_engine="fixture"),
+                           suite="abc", comparison_id="one", portable=False, errors={},
+                           lanes={"needles": summary, "fidelity": {"supported": False, "reason": "HTTP 404"}}))
+        self.assertIn("## Enntity · long-context 2-hop needles", card)
+        self.assertIn("## Enntity · distribution fidelity", card)
+        self.assertIn("Unsupported: HTTP 404", card)
 
 
 if __name__ == "__main__":

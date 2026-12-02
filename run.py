@@ -11,7 +11,9 @@ import subprocess
 import sys
 
 from card import render
+from fidelity import measure_fidelity
 from field_guide import capture
+from needles import run_needles
 
 ROOT = Path(__file__).resolve().parent
 PERF = ROOT / "upstream/rigmark"
@@ -39,12 +41,13 @@ def main():
     p.add_argument("--trial", help="fresh shared text salt for a matched comparison")
     p.add_argument("--effort", choices=["low", "medium", "xhigh", "default"], default="low")
     p.add_argument("--portable", action="store_true", help="chat-only endpoint: skip exact prefill and use standard C4 chat fields")
-    p.add_argument("--lanes", nargs="+", choices=["decode", "prefill", "c4", "quality", "concurrency"],
-                   default=["decode", "prefill", "c4", "quality"],
+    p.add_argument("--lanes", nargs="+", choices=["decode", "prefill", "c4", "quality", "fidelity", "needles", "concurrency"],
+                   default=["decode", "prefill", "c4", "quality", "fidelity", "needles"],
                    help="concurrency (RigMark's 1/2/4/8-request sweep) runs only when named")
     args = p.parse_args()
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
-                                     "run.py", "protocol.json", "field_guide.py"])
+                                     "run.py", "protocol.json", "field_guide.py",
+                                     "fidelity.py", "needles.py", "fidelity_corpus.json"])
     if dirty:
         p.error("commit changes to measured workload files before starting a run")
     if len(args.lanes) != len(set(args.lanes)):
@@ -137,6 +140,19 @@ def main():
                     write(summary, result)
                 if transport_errors:
                     raise RuntimeError("; ".join(transport_errors))
+            elif lane == "fidelity":
+                plan = PLAN["fidelity"]
+                summary_fid, raw_fid = measure_fidelity(
+                    base, args.model, key, ROOT / plan["corpus"],
+                    meta.get("context_limit"), args.portable, plan)
+                write(out / "fidelity.json", raw_fid)
+                result["lanes"][lane] = summary_fid
+            elif lane == "needles":
+                summary_ndl, raw_ndl = run_needles(
+                    base, args.model, key, meta.get("context_limit"),
+                    args.effort, PLAN["needles"])
+                write(out / "needles.json", raw_ndl)
+                result["lanes"][lane] = summary_ndl
             else:
                 cmd = [QUALITY / "rigmark", "quality", "run", "--model", args.model, "--endpoint",
                        base + "/v1", "--output", out / "quality", "--seconds", str(PLAN["task_seconds"]),

@@ -19,7 +19,7 @@ def render(result):
              "Serving measurements and quality tasks by **Alex Ellis, OpenFaaS Ltd**. "
              "[RigMark](https://github.com/alexellis/rigmark) · "
              "[RigMark Quality](https://github.com/alexellis/rigmark-quality). "
-             "Enntity adds the staggered four-request field guide.", "",
+             "Enntity adds staggered C4, prompt-logprob fidelity, and 2-hop long-context needles.", "",
              f"Comparison `{result['comparison_id']}` · suite `{result['suite'][:12]}`", ""]
     if "quality" in lanes:
         lines.extend(["## RigMark Quality · task completion", "", "| Task | Checks passed | Finished | Seconds | Output tokens |",
@@ -27,6 +27,41 @@ def render(result):
         for task, row in lanes["quality"].items():
             lines.append(f"| {task} | {row['passed']} | {row['finished']} | {number(row['wall_s'])} | "
                          f"{row['tokens'] if row['tokens'] is not None else '—'} |")
+        lines.append("")
+    if "fidelity" in lanes:
+        fid = lanes["fidelity"]
+        lines.extend(["## Enntity · distribution fidelity (prompt-logprob NLL)", ""])
+        if not fid.get("supported"):
+            lines.extend([f"Unsupported: {fid.get('reason', 'unknown')}.", ""])
+        else:
+            lines.extend(["| Bucket | Scored tokens | Mean NLL (nats) | Perplexity | Non-finite | Seconds |",
+                          "|---|---:|---:|---:|---:|---:|"])
+            for label, key in (("Short mix (12 chunks)", "short"), ("Long 32K doc", "long_32k"), ("Overall", "overall")):
+                row = fid.get(key)
+                if not row:
+                    continue
+                if "skip" in row:
+                    lines.append(f"| {label} | — | — | — | — | skipped ({row['skip']}) |")
+                elif "error" in row:
+                    lines.append(f"| {label} | — | — | — | — | error ({row['error']}) |")
+                else:
+                    nll_s = f"{row['mean_nll']:.5f}" if row.get("mean_nll") is not None else "—"
+                    lines.append(f"| {label} | {row.get('scored_tokens', 0):,} | {nll_s} | "
+                                 f"{number(row.get('ppl'))} | {row.get('non_finite', 0)} | {number(row.get('wall_s'))} |")
+            lines.append("")
+    if "needles" in lanes:
+        ndl = lanes["needles"]
+        lines.extend(["## Enntity · long-context 2-hop needles", "",
+                      f"Overall: **{ndl.get('passed', 0)}/{ndl.get('total', 0)}** "
+                      f"({number((ndl.get('pass_rate') or 0) * 100)}%) in {number(ndl.get('wall_s'))} s.", "",
+                      "| Target depth | Median prompt tokens | Passed | Seconds |",
+                      "|---:|---:|---:|---:|"])
+        for depth, row in (ndl.get("depths") or {}).items():
+            if "skip" in row:
+                lines.append(f"| {depth} | — | skipped ({row['skip']}) | — |")
+            else:
+                pt = f"{row['prompt_tokens_median']:,}" if row.get("prompt_tokens_median") is not None else "—"
+                lines.append(f"| {depth} | {pt} | {row['passed']}/{row['total']} | {number(row.get('wall_s'))} |")
         lines.append("")
     if "decode" in lanes:
         lines.extend(["## RigMark · generation, median", "", "| Workload | Tok/s | Last output (s) | Output tokens | Gates |",
