@@ -220,6 +220,42 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(plp_sum["api_mode"], "prompt_logprobs")
         self.assertAlmostEqual(plp_sum["overall"]["mean_nll"], 1.25, places=5)
 
+        class SglangGenerateServer(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/v1/completions":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    # Emulate SGLang OpenAI route omitting echoed prompt logprobs
+                    resp = {"choices": [{"logprobs": {"token_logprobs": [-0.5]}}],
+                            "usage": {"prompt_tokens": 200, "completion_tokens": 1}}
+                    self.wfile.write(json.dumps(resp).encode())
+                    return
+                n = max(128, len(body["text"]) // 4)
+                inp = [[None, 1, None]] + [[-1.5, i, "x"] for i in range(1, n)]
+                resp = {"meta_info": {"prompt_tokens": n, "input_token_logprobs": inp}}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), SglangGenerateServer) as server:
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                sg_sum, _ = measure_fidelity(
+                    f"http://127.0.0.1:{server.server_port}", "test", "", corpus, 131072, False, plan)
+            finally:
+                server.shutdown()
+                t.join()
+        self.assertTrue(sg_sum["supported"])
+        self.assertEqual(sg_sum["api_mode"], "sglang_generate")
+        self.assertAlmostEqual(sg_sum["overall"]["mean_nll"], 1.5, places=5)
+
     def test_needles_grades_two_hop_and_skips_past_context_limit(self):
         import re as _re
 

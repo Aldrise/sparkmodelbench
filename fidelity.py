@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Prompt-logprob distribution fidelity (short mixed + 32K long-context NLL)."""
 import hashlib
+import http.client
 import json
 import math
 from pathlib import Path
@@ -47,22 +48,50 @@ def _extract_prompt_logprobs(data):
     return out
 
 
+def _extract_sglang_generate_logprobs(data):
+    meta = data.get("meta_info") if isinstance(data, dict) else None
+    if not isinstance(meta, dict):
+        return None
+    inp = meta.get("input_token_logprobs")
+    if not isinstance(inp, list):
+        return None
+    out = []
+    for row in inp:
+        if isinstance(row, (list, tuple)) and row:
+            out.append(row[0])
+        elif isinstance(row, dict):
+            out.append(row.get("logprob"))
+        else:
+            out.append(None)
+    return out
+
+
 def _score_chunk(base, model, key, text, skip_tokens, api_mode="echo", timeout=900):
-    body = {
-        "model": model,
-        "prompt": text,
-        "max_tokens": 1,
-        "temperature": 0,
-    }
-    if api_mode == "echo":
-        body.update({"echo": True, "logprobs": 1})
+    if api_mode == "sglang_generate":
+        url = base + "/generate"
+        body = {
+            "text": text,
+            "sampling_params": {"max_new_tokens": 1, "temperature": 0.0},
+            "return_logprob": True,
+            "logprob_start_len": 0,
+        }
     else:
-        body["prompt_logprobs"] = 0
+        url = base + "/v1/completions"
+        body = {
+            "model": model,
+            "prompt": text,
+            "max_tokens": 1,
+            "temperature": 0,
+        }
+        if api_mode == "echo":
+            body.update({"echo": True, "logprobs": 1})
+        else:
+            body["prompt_logprobs"] = 0
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(
-        base + "/v1/completions",
+        url,
         json.dumps(body).encode("utf-8"),
         headers=headers,
     )
@@ -87,14 +116,21 @@ def _score_chunk(base, model, key, text, skip_tokens, api_mode="echo", timeout=9
     if isinstance(data, dict) and data.get("error"):
         msg = str(data["error"])[:200]
         return {"unsupported": msg}
-    raw_lps = _extract_echo_logprobs(data) if api_mode == "echo" else _extract_prompt_logprobs(data)
+    if api_mode == "echo":
+        raw_lps = _extract_echo_logprobs(data)
+    elif api_mode == "prompt_logprobs":
+        raw_lps = _extract_prompt_logprobs(data)
+    else:
+        raw_lps = _extract_sglang_generate_logprobs(data)
     if not raw_lps:
         return {"unsupported": f"server response omitted {api_mode} prompt logprobs"}
     usage = data.get("usage") or {}
     prompt_tokens = usage.get("prompt_tokens")
+    if prompt_tokens is None and isinstance(data.get("meta_info"), dict):
+        prompt_tokens = data["meta_info"].get("prompt_tokens")
     if isinstance(prompt_tokens, int) and prompt_tokens > 0 and len(raw_lps) >= prompt_tokens:
         prompt_lps = raw_lps[:prompt_tokens]
-    elif api_mode == "prompt_logprobs":
+    elif api_mode in ("prompt_logprobs", "sglang_generate"):
         prompt_lps = raw_lps
     elif len(raw_lps) > 1:
         prompt_lps = raw_lps[:-1]
@@ -171,7 +207,7 @@ def measure_fidelity(base, model, key, corpus_path, context_limit, portable, set
         if api_mode is None:
             reasons = []
             rec = None
-            for candidate in ("echo", "prompt_logprobs"):
+            for candidate in ("echo", "prompt_logprobs", "sglang_generate"):
                 attempt = _score_chunk(base, model, key, item["text"], skip_tokens, api_mode=candidate, timeout=timeout)
                 if "unsupported" not in attempt:
                     api_mode = candidate
@@ -208,7 +244,7 @@ def measure_fidelity(base, model, key, corpus_path, context_limit, portable, set
         else:
             try:
                 rec = _score_chunk(base, model, key, long_item["text"], skip_tokens, api_mode=api_mode, timeout=timeout)
-            except (RuntimeError, OSError, ValueError) as exc:
+            except (RuntimeError, OSError, ValueError, http.client.HTTPException) as exc:
                 rec = {"unsupported": str(exc)[:200]}
             if "unsupported" in rec:
                 long_summary = {"error": rec["unsupported"]}

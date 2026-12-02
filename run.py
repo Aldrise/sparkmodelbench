@@ -41,8 +41,8 @@ def main():
     p.add_argument("--trial", help="fresh shared text salt for a matched comparison")
     p.add_argument("--effort", choices=["low", "medium", "xhigh", "default"], default="low")
     p.add_argument("--portable", action="store_true", help="chat-only endpoint: skip exact prefill and use standard C4 chat fields")
-    p.add_argument("--lanes", nargs="+", choices=["decode", "prefill", "c4", "quality", "fidelity", "needles", "concurrency"],
-                   default=["decode", "prefill", "c4", "quality", "fidelity", "needles"],
+    p.add_argument("--lanes", nargs="+", choices=["decode", "prefill", "c4", "quality", "needles", "fidelity", "concurrency"],
+                   default=["decode", "prefill", "c4", "quality", "needles", "fidelity"],
                    help="concurrency (RigMark's 1/2/4/8-request sweep) runs only when named")
     args = p.parse_args()
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
