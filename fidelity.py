@@ -7,7 +7,54 @@ import math
 from pathlib import Path
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+
+
+def _local_mem_available_gib():
+    meminfo = Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return None
+    try:
+        for line in meminfo.read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return int(parts[1]) / (1024.0 * 1024.0)
+    except OSError:
+        return None
+    return None
+
+
+def _is_sglang_server(base, key):
+    headers = {}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    try:
+        req = urllib.request.Request(base + "/v1/models", headers=headers)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for row in data.get("data") or []:
+            if str(row.get("owned_by", "")).lower() == "sglang":
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _sglang_long_memory_guard(base, key, api_mode, min_avail_gib=40.0):
+    host = (urllib.parse.urlparse(base).hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    avail = _local_mem_available_gib()
+    if avail is None or avail >= min_avail_gib:
+        return None
+    if api_mode == "sglang_generate" or _is_sglang_server(base, key):
+        return (
+            f"SGLang 32K prompt logprobs (~32 GiB unchunked logits) exceeds "
+            f"{avail:.1f} GiB MemAvailable on unified-memory host"
+        )
+    return None
 
 
 def _extract_echo_logprobs(data):
@@ -239,8 +286,11 @@ def measure_fidelity(base, model, key, corpus_path, context_limit, portable, set
     all_rows = list(short_rows)
     if long_item:
         min_ctx = int(long_item.get("min_context", 36864))
+        guard = _sglang_long_memory_guard(base, key, api_mode)
         if context_limit and context_limit < min_ctx:
             long_summary = {"skip": f"context limit ({context_limit}) below {min_ctx}"}
+        elif guard:
+            long_summary = {"skip": guard}
         else:
             try:
                 rec = _score_chunk(base, model, key, long_item["text"], skip_tokens, api_mode=api_mode, timeout=timeout)
