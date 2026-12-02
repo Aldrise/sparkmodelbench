@@ -188,6 +188,38 @@ class ProtocolTest(unittest.TestCase):
         self.assertFalse(unsupported["supported"])
         self.assertIn("404", unsupported["reason"])
 
+        class PromptLogprobsServer(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if body.get("echo"):
+                    self.send_response(400)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"echo not supported"}')
+                    return
+                n = max(128, len(body["prompt"]) // 4)
+                plp = [None] + [{str(i): {"logprob": -1.25, "rank": None}} for i in range(1, n)]
+                resp = {"choices": [{"prompt_logprobs": plp}], "usage": {"prompt_tokens": n, "completion_tokens": 1}}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(resp).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), PromptLogprobsServer) as server:
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                plp_sum, _ = measure_fidelity(
+                    f"http://127.0.0.1:{server.server_port}", "test", "", corpus, 131072, False, plan)
+            finally:
+                server.shutdown()
+                t.join()
+        self.assertTrue(plp_sum["supported"])
+        self.assertEqual(plp_sum["api_mode"], "prompt_logprobs")
+        self.assertAlmostEqual(plp_sum["overall"]["mean_nll"], 1.25, places=5)
+
     def test_needles_grades_two_hop_and_skips_past_context_limit(self):
         import re as _re
 

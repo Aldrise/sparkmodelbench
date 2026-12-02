@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 
 
-def _extract_token_logprobs(data):
+def _extract_echo_logprobs(data):
     choices = data.get("choices") or []
     if not choices:
         return None
@@ -20,30 +20,44 @@ def _extract_token_logprobs(data):
             return lp["token_logprobs"]
         if isinstance(lp.get("content"), list):
             return [row.get("logprob") for row in lp["content"] if isinstance(row, dict)]
-    prompt_lp = choice.get("prompt_logprobs")
-    if isinstance(prompt_lp, list):
-        out = []
-        for row in prompt_lp:
-            if row is None:
-                out.append(None)
-            elif isinstance(row, dict) and row:
-                first = next(iter(row.values()))
-                out.append(first.get("logprob") if isinstance(first, dict) else first)
-            else:
-                out.append(None)
-        return out
     return None
 
 
-def _score_chunk(base, model, key, text, skip_tokens, timeout=900):
+def _extract_prompt_logprobs(data):
+    choices = data.get("choices") or []
+    choice = choices[0] if choices else {}
+    prompt_lp = choice.get("prompt_logprobs")
+    if prompt_lp is None and isinstance(data, dict):
+        prompt_lp = data.get("prompt_logprobs")
+    if not isinstance(prompt_lp, list):
+        return None
+    out = []
+    for row in prompt_lp:
+        if row is None:
+            out.append(None)
+        elif isinstance(row, dict) and len(row) == 1:
+            first = next(iter(row.values()))
+            out.append(first.get("logprob") if isinstance(first, dict) else first)
+        elif isinstance(row, dict) and row:
+            # Some servers include top-1 alongside the prompt token even at prompt_logprobs=0;
+            # reject ambiguous multi-entry slots unless only one entry has no rank or rank > 1.
+            return None
+        else:
+            out.append(None)
+    return out
+
+
+def _score_chunk(base, model, key, text, skip_tokens, api_mode="echo", timeout=900):
     body = {
         "model": model,
         "prompt": text,
         "max_tokens": 1,
         "temperature": 0,
-        "echo": True,
-        "logprobs": 1,
     }
+    if api_mode == "echo":
+        body.update({"echo": True, "logprobs": 1})
+    else:
+        body["prompt_logprobs"] = 0
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + key
@@ -73,13 +87,15 @@ def _score_chunk(base, model, key, text, skip_tokens, timeout=900):
     if isinstance(data, dict) and data.get("error"):
         msg = str(data["error"])[:200]
         return {"unsupported": msg}
-    raw_lps = _extract_token_logprobs(data)
+    raw_lps = _extract_echo_logprobs(data) if api_mode == "echo" else _extract_prompt_logprobs(data)
     if not raw_lps:
-        return {"unsupported": "server response omitted logprobs.token_logprobs"}
+        return {"unsupported": f"server response omitted {api_mode} prompt logprobs"}
     usage = data.get("usage") or {}
     prompt_tokens = usage.get("prompt_tokens")
     if isinstance(prompt_tokens, int) and prompt_tokens > 0 and len(raw_lps) >= prompt_tokens:
         prompt_lps = raw_lps[:prompt_tokens]
+    elif api_mode == "prompt_logprobs":
+        prompt_lps = raw_lps
     elif len(raw_lps) > 1:
         prompt_lps = raw_lps[:-1]
     else:
@@ -150,15 +166,34 @@ def measure_fidelity(base, model, key, corpus_path, context_limit, portable, set
 
     short_rows = []
     raw_chunks = []
-    for item in corpus["short"]:
-        rec = _score_chunk(base, model, key, item["text"], skip_tokens, timeout=timeout)
-        if "unsupported" in rec:
-            summary = {
-                "supported": False,
-                "reason": rec["unsupported"],
-                "corpus_sha256": corpus_sha,
-            }
-            return summary, {"summary": summary, "chunks": raw_chunks}
+    api_mode = None
+    for idx, item in enumerate(corpus["short"]):
+        if api_mode is None:
+            reasons = []
+            rec = None
+            for candidate in ("echo", "prompt_logprobs"):
+                attempt = _score_chunk(base, model, key, item["text"], skip_tokens, api_mode=candidate, timeout=timeout)
+                if "unsupported" not in attempt:
+                    api_mode = candidate
+                    rec = attempt
+                    break
+                reasons.append(f"{candidate}: {attempt['unsupported']}")
+            if api_mode is None:
+                summary = {
+                    "supported": False,
+                    "reason": "; ".join(reasons),
+                    "corpus_sha256": corpus_sha,
+                }
+                return summary, {"summary": summary, "chunks": raw_chunks}
+        else:
+            rec = _score_chunk(base, model, key, item["text"], skip_tokens, api_mode=api_mode, timeout=timeout)
+            if "unsupported" in rec:
+                summary = {
+                    "supported": False,
+                    "reason": rec["unsupported"],
+                    "corpus_sha256": corpus_sha,
+                }
+                return summary, {"summary": summary, "chunks": raw_chunks}
         row = {"id": item["id"], "category": item["category"], "bucket": "short", **rec}
         short_rows.append(row)
         raw_chunks.append(row)
@@ -172,7 +207,7 @@ def measure_fidelity(base, model, key, corpus_path, context_limit, portable, set
             long_summary = {"skip": f"context limit ({context_limit}) below {min_ctx}"}
         else:
             try:
-                rec = _score_chunk(base, model, key, long_item["text"], skip_tokens, timeout=timeout)
+                rec = _score_chunk(base, model, key, long_item["text"], skip_tokens, api_mode=api_mode, timeout=timeout)
             except (RuntimeError, OSError, ValueError) as exc:
                 rec = {"unsupported": str(exc)[:200]}
             if "unsupported" in rec:
@@ -192,6 +227,7 @@ def measure_fidelity(base, model, key, corpus_path, context_limit, portable, set
 
     summary = {
         "supported": True,
+        "api_mode": api_mode,
         "corpus_sha256": corpus_sha,
         "skip_tokens": skip_tokens,
         "short": _aggregate(short_rows),
