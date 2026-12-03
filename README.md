@@ -1,3 +1,9 @@
+<p align="center">
+  <a href="https://enntity.github.io/sparkmodelbench/">
+    <img src="docs/assets/banner.png" alt="SparkModelBench · Enntity Labs Inference Benchmark &amp; Leaderboard" width="100%">
+  </a>
+</p>
+
 # SparkModelBench
 
 **[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)**
