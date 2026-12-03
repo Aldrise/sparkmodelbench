@@ -20,6 +20,25 @@
     "tp1-128gb": "1× NVIDIA DGX Spark · Single-Node Unified Memory · Runs at TP=1",
   };
 
+  const BASE_TITLE = "SparkModelBench · Enntity Labs Inference Leaderboard";
+  const VALID_FIDELITIES = new Set(["all", "lossless", "calibrated", "lossy"]);
+  const VALID_CHART_MODES = new Set(["composite", "decode", "prefill", "concurrency", "c4"]);
+  const VALID_SORT_KEYS = new Set([
+    "composite",
+    "engine",
+    "quality",
+    "needles",
+    "fidelity_nll",
+    "c4_wall",
+    "decode_code",
+    "decode_prose",
+    "decode_structured",
+    "prefill_32k",
+    "replay_32k",
+    "c8_agg",
+  ]);
+  const LOWER_IS_BETTER_SORTS = new Set(["replay_32k", "c4_wall", "engine", "fidelity_nll"]);
+
   const state = {
     data: null,
     tier: "all",
@@ -28,10 +47,273 @@
     search: "",
     sortKey: "composite",
     sortDir: "desc",
+    activeRunId: null,
     openCharts: new Set(),
     chartModeByModel: new Map(),
     colorMap: new Map(),
   };
+
+  function normSlug(str) {
+    return String(str ?? "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "");
+  }
+
+  function resolveTier(raw) {
+    if (!raw || !state.data) return "all";
+    const s = normSlug(raw);
+    if (!s || s === "all") return "all";
+    for (const t of state.data.tiers) {
+      if (t.id.toLowerCase() === raw.trim().toLowerCase() || normSlug(t.id) === s) return t.id;
+    }
+    const matches = state.data.tiers.filter(
+      (t) => normSlug(t.id).includes(s) || normSlug(t.label).includes(s)
+    );
+    return matches.length === 1 ? matches[0].id : "all";
+  }
+
+  function resolveModelQuery(raw) {
+    if (!raw || !state.data) return { model: "all", search: "" };
+    const trimmed = raw.trim();
+    const low = trimmed.toLowerCase();
+    const slug = normSlug(trimmed);
+    if (!slug || low === "all") return { model: "all", search: "" };
+
+    const families = state.data.model_families || [];
+    // 1. Exact or punctuation-insensitive match on model_family (e.g. Qwen3.8-27B / qwen38-27b)
+    const exactFam = families.find((f) => f.toLowerCase() === low || normSlug(f) === slug);
+    if (exactFam) return { model: exactFam, search: "" };
+
+    // 2. Unique prefix match on model_family (e.g. ling -> Ling-3.2-air, not Inkling-2-Mini)
+    const prefFams = families.filter((f) => f.toLowerCase().startsWith(low) || normSlug(f).startsWith(slug));
+    if (prefFams.length === 1) return { model: prefFams[0], search: "" };
+
+    // 3. Unique substring match on model_family (e.g. 27b, flash-next)
+    const subFams = families.filter((f) => f.toLowerCase().includes(low) || normSlug(f).includes(slug));
+    if (subFams.length === 1) return { model: subFams[0], search: "" };
+
+    // 3. Exact or unique match on model_display (e.g. LingSante-3.2-air / lingsante)
+    const displays = [...new Set(state.data.runs.map((r) => r.model_display))];
+    const exactDisp = displays.find((d) => d.toLowerCase() === low || normSlug(d) === slug);
+    const subDisps = exactDisp
+      ? [exactDisp]
+      : displays.filter((d) => d.toLowerCase().includes(low) || normSlug(d).includes(slug));
+    if (subDisps.length === 1) {
+      const sample = state.data.runs.find((r) => r.model_display === subDisps[0]);
+      if (sample) {
+        return {
+          model: sample.model_family,
+          search: sample.model_display !== sample.model_family ? sample.model_display : "",
+        };
+      }
+    }
+
+    // 4. Multi-family prefix/substring (e.g. ?model=qwen -> shows all Qwen models via search)
+    if (subFams.length > 1) return { model: "all", search: trimmed };
+
+    return { model: "all", search: trimmed };
+  }
+
+  function buildShareUrl(overrides = {}) {
+    const tier = overrides.tier !== undefined ? overrides.tier : state.tier;
+    const model = overrides.model !== undefined ? overrides.model : state.model;
+    const fidelity = overrides.fidelity !== undefined ? overrides.fidelity : state.fidelity;
+    const search = overrides.search !== undefined ? overrides.search : state.search;
+    const sortKey = overrides.sortKey !== undefined ? overrides.sortKey : state.sortKey;
+    const sortDir = overrides.sortDir !== undefined ? overrides.sortDir : state.sortDir;
+    const runId = overrides.runId !== undefined ? overrides.runId : state.activeRunId;
+    const chartMode =
+      overrides.chart !== undefined
+        ? overrides.chart
+        : model !== "all"
+          ? state.openCharts.has(model)
+            ? state.chartModeByModel.get(model) || "composite"
+            : "0"
+          : null;
+
+    const params = new URLSearchParams();
+    if (tier && tier !== "all") params.set("tier", tier);
+    if (model && model !== "all") params.set("model", model);
+    if (fidelity && fidelity !== "all") params.set("fidelity", fidelity);
+    if (search && search.trim()) params.set("q", search.trim());
+    if (sortKey && sortKey !== "composite") {
+      params.set("sort", sortKey);
+      const defaultDir = LOWER_IS_BETTER_SORTS.has(sortKey) ? "asc" : "desc";
+      if (sortDir && sortDir !== defaultDir) params.set("dir", sortDir);
+    } else if (sortDir === "asc") {
+      params.set("sort", "composite");
+      params.set("dir", "asc");
+    }
+    if (chartMode && chartMode !== "composite") {
+      params.set("chart", chartMode);
+    }
+    if (runId) params.set("run", runId);
+
+    const qs = params.toString();
+    const base = `${window.location.origin}${window.location.pathname}`;
+    return qs ? `${base}?${qs}` : base;
+  }
+
+  function updateDocumentTitle() {
+    if (state.activeRunId && state.data) {
+      const r = state.data.runs.find((x) => x.id === state.activeRunId);
+      if (r) {
+        document.title = `${r.engine_display} · ${r.model_display} · SparkModelBench`;
+        return;
+      }
+    }
+    if (state.model !== "all") {
+      document.title = `${state.model} · SparkModelBench`;
+      return;
+    }
+    if (state.search.trim()) {
+      document.title = `${state.search.trim()} · SparkModelBench`;
+      return;
+    }
+    if (state.tier !== "all" && state.data) {
+      const t = state.data.tiers.find((x) => x.id === state.tier);
+      if (t) {
+        document.title = `${t.label} · SparkModelBench`;
+        return;
+      }
+    }
+    document.title = BASE_TITLE;
+  }
+
+  function syncUrl(push = false) {
+    updateDocumentTitle();
+    try {
+      const nextUrl = buildShareUrl();
+      if (nextUrl === window.location.href) return;
+      if (push) window.history.pushState(null, "", nextUrl);
+      else window.history.replaceState(null, "", nextUrl);
+    } catch (_) {
+      // Ignore history restrictions on file:// origins
+    }
+  }
+
+  function applyUrlParams() {
+    const params = new URLSearchParams(window.location.search);
+    state.tier = resolveTier(params.get("tier"));
+    state.model = "all";
+    state.search = "";
+    state.fidelity = "all";
+    state.sortKey = "composite";
+    state.sortDir = "desc";
+    state.activeRunId = null;
+    state.openCharts.clear();
+    state.chartModeByModel.clear();
+
+    const rawModel = params.get("model") || params.get("family");
+    if (rawModel) {
+      const resolved = resolveModelQuery(rawModel);
+      state.model = resolved.model;
+      if (resolved.search) state.search = resolved.search;
+    }
+
+    const rawQuery = params.get("q") ?? params.get("search");
+    if (rawQuery !== null && rawQuery.trim()) {
+      state.search = rawQuery.trim();
+    }
+
+    const rawFid = (params.get("fidelity") || "").trim().toLowerCase();
+    if (VALID_FIDELITIES.has(rawFid)) {
+      state.fidelity = rawFid;
+    }
+
+    const rawSort = (params.get("sort") || "").trim().toLowerCase();
+    if (VALID_SORT_KEYS.has(rawSort)) {
+      state.sortKey = rawSort;
+      state.sortDir = LOWER_IS_BETTER_SORTS.has(rawSort) ? "asc" : "desc";
+    }
+    const rawDir = (params.get("dir") || "").trim().toLowerCase();
+    if (rawDir === "asc" || rawDir === "desc") {
+      state.sortDir = rawDir;
+    }
+
+    // If a specific run is requested, ensure it isn't hidden by mismatched tier/model
+    const rawRun = (params.get("run") || "").trim();
+    const matchedRun = rawRun
+      ? state.data.runs.find((r) => r.id.toLowerCase() === rawRun.toLowerCase())
+      : null;
+    if (matchedRun) {
+      state.activeRunId = matchedRun.id;
+      if (!rawModel) state.model = matchedRun.model_family;
+    }
+
+    // Reconcile tier vs model so a direct ?model= link never lands on an empty screen
+    if (state.model !== "all" && state.tier !== "all") {
+      const hasInTier = state.data.runs.some(
+        (r) => r.model_family === state.model && r.tp_tier === state.tier
+      );
+      if (!hasInTier) state.tier = "all";
+    }
+
+    // Chart visibility & mode from ?chart=
+    const rawChart = (params.get("chart") ?? params.get("charts") ?? "").trim().toLowerCase();
+    const chartDisabled = rawChart === "0" || rawChart === "false" || rawChart === "off" || rawChart === "none";
+    if (state.model !== "all") {
+      if (!chartDisabled) {
+        state.openCharts.add(state.model);
+        if (VALID_CHART_MODES.has(rawChart)) {
+          state.chartModeByModel.set(state.model, rawChart);
+        }
+      }
+    } else if (VALID_CHART_MODES.has(rawChart)) {
+      for (const fam of state.data.model_families || []) {
+        state.openCharts.add(fam);
+        state.chartModeByModel.set(fam, rawChart);
+      }
+    }
+
+    updateDocumentTitle();
+  }
+
+  function syncToolbarControls() {
+    const tierTabs = $("tierTabs");
+    if (tierTabs) {
+      tierTabs.querySelectorAll(".tab-btn").forEach((b) => {
+        const act = b.dataset.tier === state.tier;
+        b.classList.toggle("tier-active", act);
+        b.setAttribute("aria-selected", String(act));
+      });
+    }
+    renderModelTabs();
+    const fidEl = $("fidelityFilter");
+    if (fidEl) fidEl.value = state.fidelity;
+    const searchEl = $("searchInput");
+    if (searchEl) searchEl.value = state.search;
+  }
+
+  async function copyShareLink(url, btn) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      if (btn) {
+        const orig = btn.dataset.origLabel || btn.textContent;
+        btn.dataset.origLabel = orig;
+        btn.textContent = "Copied ✓";
+        btn.classList.add("copied");
+        clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove("copied");
+        }, 1600);
+      }
+    } catch (_) {
+      window.prompt("Copy link:", url);
+    }
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -208,18 +490,23 @@
         b.classList.toggle("tier-active", act);
         b.setAttribute("aria-selected", String(act));
       });
+      syncUrl(true);
       render();
     });
 
     renderModelTabs();
 
+    $("fidelityFilter").value = state.fidelity;
     $("fidelityFilter").addEventListener("change", (e) => {
       state.fidelity = e.target.value;
+      syncUrl(true);
       render();
     });
 
+    $("searchInput").value = state.search;
     $("searchInput").addEventListener("input", (e) => {
       state.search = e.target.value;
+      syncUrl(false);
       render();
     });
   }
@@ -256,6 +543,7 @@
         b.classList.toggle("active", act);
         b.setAttribute("aria-selected", String(act));
       });
+      syncUrl(true);
       render();
     };
   }
@@ -472,6 +760,9 @@
           <span class="mem-pill">${esc(hwShort)}</span>
         </div>
         <div class="model-card-actions">
+          <button class="chart-toggle-btn share-link-btn" data-copy-model="${esc(modelFamily)}" type="button" title="Copy direct link to ${esc(modelFamily)}">
+            Link ↗
+          </button>
           <button class="chart-toggle-btn ${chartOpen ? "open" : ""}" data-toggle-chart="${esc(modelFamily)}" type="button">
             ${chartOpen ? "Hide Charts ▴" : "Charts ▾"}
           </button>
@@ -553,14 +844,24 @@
     root.querySelectorAll("th.sortable").forEach((th) => {
       th.addEventListener("click", () => {
         const key = th.dataset.sort;
-        const lowerIsBetter = key === "replay_32k" || key === "c4_wall" || key === "engine" || key === "fidelity_nll";
+        const lowerIsBetter = LOWER_IS_BETTER_SORTS.has(key);
         if (state.sortKey === key) {
           state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
         } else {
           state.sortKey = key;
           state.sortDir = lowerIsBetter ? "asc" : "desc";
         }
+        syncUrl(false);
         render();
+      });
+    });
+
+    // Bind copy-link buttons on model cards
+    root.querySelectorAll("[data-copy-model]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mf = btn.dataset.copyModel;
+        const url = buildShareUrl({ tier: "all", model: mf, search: "", runId: null, chart: state.chartModeByModel.get(mf) || "composite" });
+        copyShareLink(url, btn);
       });
     });
 
@@ -570,6 +871,7 @@
         const mf = btn.dataset.toggleChart;
         if (state.openCharts.has(mf)) state.openCharts.delete(mf);
         else state.openCharts.add(mf);
+        if (state.model === mf) syncUrl(false);
         render();
       });
     });
@@ -584,6 +886,7 @@
             const b = e.target.closest(".seg-btn");
             if (!b) return;
             state.chartModeByModel.set(mf, b.dataset.mode);
+            if (state.model === mf) syncUrl(false);
             render();
           });
         }
@@ -873,9 +1176,10 @@
 
   /* ---------------- Detail Drawer ---------------- */
 
-  function openDrawer(r) {
+  function openDrawer(r, updateUrl = true) {
     const m = r.metrics;
     const app = r.appliance || {};
+    state.activeRunId = r.id;
     $("drawerEyebrow").textContent = `${r.tp_tier_label} · ${r.model_family} · ${r.date} · SUITE ${r.suite}`;
     $("drawerTitle").textContent = `${r.engine_display} — ${r.model_display}`;
     $("drawerSub").textContent = `${r.hardware_short} · ${r.memory_range} · effort=${r.effort}`;
@@ -922,7 +1226,9 @@
       </div>`);
     }
 
-    const links = [];
+    const links = [
+      `<button id="drawerCopyLink" class="btn btn-ghost share-link-btn" type="button">Copy Run Link ↗</button>`,
+    ];
     if (r.card_url) links.push(`<a class="btn btn-ghost" href="${esc(r.card_url)}" target="_blank" rel="noopener">View Scorecard (CARD.md) ↗</a>`);
     if (r.source_url) links.push(`<a class="btn btn-ghost" href="${esc(r.source_url)}" target="_blank" rel="noopener">Source Repo &amp; Receipts ↗</a>`);
     links.push(`<a class="btn btn-ghost" href="https://github.com/Enntity/sparkmodelbench/tree/main/leaderboard/runs/${esc(r.id)}" target="_blank" rel="noopener">Raw result.json ↗</a>`);
@@ -1150,17 +1456,30 @@
     </div>`);
 
     $("drawerBody").innerHTML = sections.join("");
+    const copyBtn = $("drawerCopyLink");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", () => {
+        const url = buildShareUrl({ tier: "all", model: r.model_family, search: "", runId: r.id });
+        copyShareLink(url, copyBtn);
+      });
+    }
     $("drawerBackdrop").hidden = false;
     $("detailDrawer").classList.add("open");
     $("detailDrawer").setAttribute("aria-hidden", "false");
     document.body.style.overflow = "hidden";
+    if (updateUrl) syncUrl(true);
+    else updateDocumentTitle();
   }
 
-  function closeDrawer() {
+  function closeDrawer(updateUrl = true) {
+    const hadRun = Boolean(state.activeRunId);
+    state.activeRunId = null;
     $("detailDrawer").classList.remove("open");
     $("detailDrawer").setAttribute("aria-hidden", "true");
     $("drawerBackdrop").hidden = true;
     document.body.style.overflow = "";
+    if (updateUrl && hadRun) syncUrl(true);
+    else updateDocumentTitle();
   }
 
   function openAboutModal(scrollToSubmit = false) {
@@ -1192,16 +1511,35 @@
 
   async function boot() {
     initTheme();
-    $("drawerClose").addEventListener("click", closeDrawer);
-    $("drawerBackdrop").addEventListener("click", closeDrawer);
+    $("drawerClose").addEventListener("click", () => closeDrawer(true));
+    $("drawerBackdrop").addEventListener("click", () => closeDrawer(true));
     $("openAboutBtn").addEventListener("click", () => openAboutModal(false));
     $("footerAboutBtn").addEventListener("click", () => openAboutModal(false));
     $("openSubmitBtn").addEventListener("click", () => openAboutModal(true));
     $("modalClose").addEventListener("click", closeAboutModal);
     $("modalBackdrop").addEventListener("click", closeAboutModal);
+    const brandLink = document.querySelector(".brand");
+    if (brandLink) {
+      brandLink.addEventListener("click", (e) => {
+        if (!state.data) return;
+        e.preventDefault();
+        state.tier = "all";
+        state.model = "all";
+        state.fidelity = "all";
+        state.search = "";
+        state.sortKey = "composite";
+        state.sortDir = "desc";
+        state.openCharts.clear();
+        state.chartModeByModel.clear();
+        closeDrawer(false);
+        syncToolbarControls();
+        syncUrl(true);
+        render();
+      });
+    }
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
-        closeDrawer();
+        closeDrawer(true);
         closeAboutModal();
       }
     });
@@ -1211,8 +1549,24 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       state.data = await res.json();
       assignColors(state.data.runs);
+      applyUrlParams();
       initToolbar();
       render();
+      if (state.activeRunId) {
+        const target = state.data.runs.find((x) => x.id === state.activeRunId);
+        if (target) openDrawer(target, false);
+      }
+      window.addEventListener("popstate", () => {
+        applyUrlParams();
+        syncToolbarControls();
+        render();
+        if (state.activeRunId) {
+          const target = state.data.runs.find((x) => x.id === state.activeRunId);
+          if (target) openDrawer(target, false);
+        } else {
+          closeDrawer(false);
+        }
+      });
     } catch (err) {
       $("leaderboardRoot").innerHTML = `<div class="hud-card empty-state" style="color:var(--red)">Failed to load leaderboard data: ${esc(err.message)}</div>`;
     }
