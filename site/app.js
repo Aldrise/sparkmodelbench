@@ -319,13 +319,16 @@
         const coldHtml = m.cold_cache_verified ? `<span class="badge-verified-sm" title="Zero cached tokens verified on all cold prefill passes">Cold ✓</span>` : "";
 
         const score = r.composite.total;
+        const sub = r.composite.subscores || {};
         const code = m.decode.code?.tokens_s ?? null;
         const prose = m.decode.prose?.tokens_s ?? null;
         const struct = m.decode.structured?.tokens_s ?? null;
         const p32 = m.prefill["32768"]?.cold_tokens_s ?? null;
         const rep32 = m.prefill["32768"]?.replay_ttft_s ?? null;
+        const repSpd = sub.replay_speedup;
         const c4 = m.c4?.median_wall_s ?? null;
-        const c4Inc = m.c4 && !m.c4.all_complete;
+        const c4AlwaysThink = Boolean(sub.c4_always_thinking);
+        const c4Inc = m.c4 && (c4AlwaysThink ? (m.c4.token_completion_rate ?? 1) < 1 : !m.c4.all_complete);
         const c8 = m.concurrency["8"]?.aggregate_tokens_s ?? null;
 
         const ndl = m.needles;
@@ -397,7 +400,7 @@
           <td class="num">${fidHtml}</td>
           <td class="num">
             <span class="metric-main ${showBest && c4 === bestC4 ? "metric-best" : ""}">${c4 !== null ? `${fmt(c4, 2)}s${c4Inc ? "*" : ""}` : "—"}</span>
-            ${m.c4?.max_gap_s != null ? `<div class="metric-sub">gap ${fmt(m.c4.max_gap_s, 2)}s</div>` : ""}
+            ${m.c4?.max_gap_s != null ? `<div class="metric-sub">gap ${fmt(m.c4.max_gap_s, 2)}s</div>` : c4AlwaysThink && c4 !== null ? `<div class="metric-sub">thinking</div>` : ""}
           </td>
           <td class="num">
             <div class="metric-cell">
@@ -425,6 +428,7 @@
           </td>
           <td class="num">
             <span class="metric-main ${showBest && rep32 === bestRep32 ? "metric-best" : ""}">${rep32 !== null ? `${fmt(rep32, 2)}s` : "—"}</span>
+            ${rep32 !== null && repSpd != null ? `<div class="metric-sub">${repSpd >= 1.15 ? `${repSpd >= 10 ? Math.round(repSpd) : fmt(repSpd, 1)}×` : "no cache"}</div>` : ""}
           </td>
           <td class="num">
             <div class="metric-cell">
@@ -621,7 +625,7 @@
 
     const mode = state.chartModeByModel.get(modelFamily) || "composite";
     if (mode === "composite") {
-      caption.textContent = "SparkIndex v2 6-pillar breakdown (0–100 · 45% quality/recall/fidelity + 55% serving)";
+      caption.textContent = "SparkIndex 6-pillar breakdown (0–100 · 45% absolute quality/recall/fidelity + 55% per-model serving)";
       renderCompositeChart(slot, legend, runs);
     } else if (mode === "decode") {
       caption.textContent = "Median single-stream decode throughput (tok/s, higher is better)";
@@ -679,11 +683,23 @@
       svg += `<text x="${padL - 12}" y="${y0 + 20}" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600">${esc(shortEngineLabel(r))}</text>`;
 
       let cursorX = padL;
+      const sub = r.composite.subscores || {};
       PILLARS.forEach((p) => {
         const val = r.composite.pillars[p.key] || 0;
         if (val <= 0) return;
         const segW = (val / 100) * plotW;
-        const tip = `<strong>${r.engine_display}</strong> (${r.fidelity})<br>${p.label}: <span class='mono'>${fmt(val, 1)} / ${p.max}</span><br>Total SparkIndex: <span class='mono'>${fmt(r.composite.total, 1)}</span>`;
+        let detail = "";
+        if (p.key === "fidelity") {
+          detail = `<br><span style='color:var(--text-muted)'>Needles ${fmt(sub.needles, 1)}/12 · Short ${fmt(sub.fidelity_short, 1)}/4 · 32K ${fmt(sub.fidelity_32k, 1)}/4</span>`;
+        } else if (p.key === "prefill") {
+          const spd = sub.replay_speedup != null ? ` (${sub.replay_speedup >= 10 ? Math.round(sub.replay_speedup) : fmt(sub.replay_speedup, 1)}×)` : "";
+          detail = `<br><span style='color:var(--text-muted)'>Cold ${fmt(sub.cold_prefill, 1)}/9${sub.cold_prefill_unverified ? " (unver)" : ""} · Replay ${fmt(sub.replay, 1)}/6${spd}</span>`;
+        } else if (p.key === "c4") {
+          detail = sub.c4_always_thinking
+            ? `<br><span style='color:var(--text-muted)'>Wall ${fmt(sub.c4_wall, 1)}/17 · Complete ${fmt(sub.c4_complete, 1)}/3</span>`
+            : `<br><span style='color:var(--text-muted)'>Wall ${fmt(sub.c4_wall, 1)}/14 · Gap ${fmt(sub.c4_gap, 1)}/3 · Complete ${fmt(sub.c4_complete, 1)}/3</span>`;
+        }
+        const tip = `<strong>${r.engine_display}</strong> (${r.fidelity})<br>${p.label}: <span class='mono'>${fmt(val, 1)} / ${p.max}</span>${detail}<br>Total SparkIndex: <span class='mono'>${fmt(r.composite.total, 1)}</span>`;
         svg += `<rect class="chart-hit" data-tip="${esc(tip)}" x="${cursorX.toFixed(1)}" y="${y0 + 7}" width="${Math.max(1.5, segW - 1.5).toFixed(1)}" height="16" rx="3" fill="${p.color}" opacity="0.92" />`;
         cursorX += segW;
       });
@@ -866,6 +882,16 @@
 
     const sections = [];
 
+    const sub = r.composite.subscores || {};
+    const repSpdLabel = sub.replay_speedup != null
+      ? (sub.replay_speedup >= 1.15 ? ` (${sub.replay_speedup >= 10 ? Math.round(sub.replay_speedup) : fmt(sub.replay_speedup, 1)}×)` : " (no cache)")
+      : "";
+    const c4SubTxt = sub.c4_always_thinking
+      ? `C4: ${fmt(sub.c4_wall, 1)}/17 wall + ${fmt(sub.c4_complete, 1)}/3 tok`
+      : `C4: ${fmt(sub.c4_wall, 1)}/14 wall + ${fmt(sub.c4_gap, 1)}/3 gap + ${fmt(sub.c4_complete, 1)}/3 comp`;
+    const prefSubTxt = `Prefill: ${fmt(sub.cold_prefill, 1)}/9 cold${sub.cold_prefill_unverified ? " (unver)" : ""} + ${fmt(sub.replay, 1)}/6 replay${repSpdLabel}`;
+    const fidSubTxt = `Fid: ${fmt(sub.needles, 1)}/12 needles + ${fmt(sub.fidelity_short, 1)}/4 short + ${fmt(sub.fidelity_32k, 1)}/4 32K`;
+
     sections.push(`<div class="drawer-score-card">
       ${renderRingSvg(r.composite.total, colorFor(r), 74)}
       <div style="display:flex;flex-direction:column;gap:9px">
@@ -880,6 +906,11 @@
             <div class="pillar-mini-v" style="color:${p.color}">${fmt(r.composite.pillars[p.key], 1)}<span style="font-size:0.64rem;color:var(--text-dim)">/${p.max}</span></div>
           </div>`
           ).join("")}
+        </div>
+        <div class="subscore-strip">
+          <span>${esc(fidSubTxt)}</span>
+          <span>${esc(c4SubTxt)}</span>
+          <span>${esc(prefSubTxt)}</span>
         </div>
       </div>
     </div>`);

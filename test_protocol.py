@@ -302,6 +302,74 @@ class ProtocolTest(unittest.TestCase):
         self.assertIn("## Enntity · distribution fidelity", card)
         self.assertIn("Unsupported: HTTP 404", card)
 
+    def test_sparkindex_fairness_invariants(self):
+        from leaderboard import build as lb
+
+        def _base_metrics(**overrides):
+            m = {
+                "quality": {"passed": 10, "total": 12},
+                "gates_passed": 15,
+                "gates_total": 15,
+                "needles": {"passed": 24, "total": 24, "depths_run": 4, "depths_total": 4},
+                "fidelity": {"supported": True, "short_nll": 1.0, "long_32k_nll": 1.0,
+                             "short_non_finite": 0, "short_tokens": 1000,
+                             "long_32k_non_finite": 0, "long_32k_tokens": 1000},
+                "c4": {"median_wall_s": 60.0, "max_gap_s": 2.0, "all_complete": True,
+                       "token_completion_rate": 1.0, "visible_completion_rate": 1.0},
+                "prefill": {
+                    "8192": {"cold_tokens_s": 1800.0, "cold_ttft_s": 4.5, "replay_ttft_s": 0.17},
+                    "32768": {"cold_tokens_s": 1626.0, "cold_ttft_s": 20.1, "replay_ttft_s": 0.17},
+                    "65536": {"cold_tokens_s": 1432.0, "cold_ttft_s": 45.8, "replay_ttft_s": 0.25},
+                    "131072": {"cold_tokens_s": 1112.0, "cold_ttft_s": 117.8, "replay_ttft_s": 0.4},
+                },
+                "decode": {"code": {"tokens_s": 80.0}, "prose": {"tokens_s": 30.0}, "structured": {"tokens_s": 120.0}},
+                "concurrency": {"4": {"aggregate_tokens_s": 100.0}, "8": {"aggregate_tokens_s": 150.0}},
+            }
+            m.update(overrides)
+            return m
+
+        # 1. Heavy dense model: engine beating 8K/32K cold prefill with 3.4x replay cache gets fair cold + partial replay
+        r_a = {"fidelity": "calibrated", "metrics": _base_metrics()}
+        r_b = {"fidelity": "calibrated", "metrics": _base_metrics(prefill={
+            "8192": {"cold_tokens_s": 2000.0, "cold_ttft_s": 4.1, "replay_ttft_s": 4.1},
+            "32768": {"cold_tokens_s": 1714.0, "cold_ttft_s": 19.1, "replay_ttft_s": 5.69},
+            "65536": {"cold_tokens_s": 1389.0, "cold_ttft_s": 47.2, "replay_ttft_s": 14.0},
+            "131072": {"cold_tokens_s": 1006.0, "cold_ttft_s": 130.0, "replay_ttft_s": 40.0},
+        })}
+        r_c = {"fidelity": "calibrated", "metrics": _base_metrics(prefill={
+            "8192": {"cold_tokens_s": 1750.0, "cold_ttft_s": 4.7, "replay_ttft_s": 0.15},
+            "32768": {"cold_tokens_s": 1600.0, "cold_ttft_s": 20.5, "replay_ttft_s": 0.15},
+            "65536": {"cold_tokens_s": 1400.0, "cold_ttft_s": 46.8, "replay_ttft_s": 0.2},
+            "131072": {"skip": "outside context"},
+        })}
+        fam_anc = lb.compute_family_anchors([r_a, r_b, r_c])
+        fid_anc = {"short_nll": 1.0, "long_32k_nll": 1.0}
+        sa = lb.compute_composite(r_a["metrics"], fid_anc, fam_anc)
+        sb = lb.compute_composite(r_b["metrics"], fid_anc, fam_anc)
+        sc = lb.compute_composite(r_c["metrics"], fid_anc, fam_anc)
+        self.assertGreater(sb["subscores"]["cold_prefill"], 8.0)
+        self.assertGreater(sb["subscores"]["replay"], 1.8)
+        self.assertLess(sb["subscores"]["replay"], 3.0)
+        # Skipping 128K must not outscore an engine faster at every depth (no Simpson's Paradox)
+        self.assertGreater(sa["subscores"]["cold_prefill"], sc["subscores"]["cold_prefill"])
+
+        # 2. Always-thinking C4 family: slower parser-less engine must not outscore faster compliant engines
+        think_fast = {"fidelity": "lossless", "metrics": _base_metrics(
+            c4={"median_wall_s": 22.8, "max_gap_s": None, "all_complete": False,
+                "token_completion_rate": 1.0, "visible_completion_rate": 0.0})}
+        think_mid = {"fidelity": "calibrated", "metrics": _base_metrics(
+            c4={"median_wall_s": 25.0, "max_gap_s": None, "all_complete": False,
+                "token_completion_rate": 1.0, "visible_completion_rate": 0.0})}
+        think_leak = {"fidelity": "lossy", "metrics": _base_metrics(
+            c4={"median_wall_s": 39.5, "max_gap_s": 0.6, "all_complete": True,
+                "token_completion_rate": 1.0, "visible_completion_rate": 1.0})}
+        t_anc = lb.compute_family_anchors([think_fast, think_mid, think_leak])
+        self.assertTrue(t_anc["c4_always_thinking"])
+        s_fast = lb.compute_composite(think_fast["metrics"], fid_anc, t_anc)
+        s_leak = lb.compute_composite(think_leak["metrics"], fid_anc, t_anc)
+        self.assertEqual(s_fast["pillars"]["c4"], 20.0)
+        self.assertGreater(s_fast["pillars"]["c4"], s_leak["pillars"]["c4"])
+
 
 if __name__ == "__main__":
     unittest.main()

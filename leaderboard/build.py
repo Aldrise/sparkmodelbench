@@ -42,6 +42,15 @@ FIDELITY_DEADBAND_NATS = 0.015
 FIDELITY_SPAN_NATS = 0.12
 FIDELITY_UNVERIFIED_CREDIT = 0.45
 
+# Conservative cold-prefill credit for chat-only endpoints lacking /v1/completions
+# that still completed long-context C4 or 2-hop needle prompts.
+PREFILL_UNVERIFIED_CREDIT = 0.25
+
+# Replay cache scoring: <= 0.25s TTFT or >= 30x speedup over cold TTFT earns full credit.
+REPLAY_INSTANT_TTFT_S = 0.25
+REPLAY_FULL_SPEEDUP = 30.0
+PREFILL_SCORED_DEPTHS = ("8192", "32768", "65536", "131072")
+
 
 def _round(v, digits=2):
     if v is None:
@@ -54,6 +63,16 @@ def _geomean(values):
     if not nums:
         return None
     return math.exp(sum(math.log(x) for x in nums) / len(nums))
+
+
+def _conc_weighted(conc):
+    c4_agg = conc.get("4", {}).get("aggregate_tokens_s")
+    c8_agg = conc.get("8", {}).get("aggregate_tokens_s")
+    if c4_agg is not None and c8_agg is not None:
+        return 0.4 * c4_agg + 0.6 * c8_agg
+    if c8_agg is not None:
+        return c8_agg
+    return c4_agg
 
 
 def _nll_bucket_score(mean_nll, ref_nll, non_finite=0, scored_tokens=0, max_pts=4.0):
@@ -73,25 +92,84 @@ def _nll_bucket_score(mean_nll, ref_nll, non_finite=0, scored_tokens=0, max_pts=
     return base
 
 
-def compute_composite(metrics, fidelity_anchor=None):
-    """Compute transparent 0-100 SparkIndex v2 composite score with 6 pillars.
+def compute_family_anchors(family_runs):
+    """Compute per-model_family serving performance anchors for fair relative scoring."""
+    dec_gms = []
+    c4_walls = []
+    official_c4 = []
+    best_cold_by_depth = {}
+    max_prefill_depths = 0
+    conc_vals = []
 
-    45% Quality, Long-Context Recall & Distribution Fidelity:
+    for r in family_runs:
+        m = r["metrics"]
+        dec_gm = _geomean([m["decode"].get(k, {}).get("tokens_s") for k in ("code", "prose", "structured")])
+        if dec_gm:
+            dec_gms.append(dec_gm)
+
+        c4 = m.get("c4")
+        if c4 and c4.get("median_wall_s"):
+            c4_walls.append(c4["median_wall_s"])
+            if r.get("fidelity") in ("lossless", "calibrated"):
+                official_c4.append(c4)
+
+        pf = m.get("prefill") or {}
+        run_depths = 0
+        for d in PREFILL_SCORED_DEPTHS:
+            row = pf.get(d)
+            if row and not row.get("skip") and row.get("cold_tokens_s"):
+                run_depths += 1
+                best_cold_by_depth[d] = max(best_cold_by_depth.get(d, 0.0), row["cold_tokens_s"])
+        max_prefill_depths = max(max_prefill_depths, run_depths)
+
+        cm = _conc_weighted(m.get("concurrency") or {})
+        if cm:
+            conc_vals.append(cm)
+
+    # Detect always-thinking model families (where official checkpoints lack an
+    # enable_thinking=false toggle and emit all 400 C4 tokens as reasoning).
+    always_thinking_count = sum(
+        1 for c in official_c4
+        if c.get("max_gap_s") is None and (c.get("token_completion_rate") or 0.0) >= 0.9
+    )
+    c4_always_thinking = bool(official_c4) and (always_thinking_count * 2 >= len(official_c4))
+
+    return {
+        "best_decode_gm": _round(max(dec_gms), 2) if dec_gms else None,
+        "best_c4_wall_s": _round(min(c4_walls), 2) if c4_walls else None,
+        "c4_always_thinking": c4_always_thinking,
+        "best_cold_by_depth": {d: _round(v, 1) for d, v in best_cold_by_depth.items()},
+        "max_prefill_depths": max_prefill_depths,
+        "best_conc_weighted": _round(max(conc_vals), 2) if conc_vals else None,
+    }
+
+
+def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
+    """Compute transparent 0-100 SparkIndex composite score with 6 pillars.
+
+    45% Absolute Quality, Long-Context Recall & Distribution Fidelity:
       - Agentic Quality & Gates (25 pts): 20 * (12-task quality pass rate)
             + 5 * (15 decode completion gates pass rate)
       - Long-Context Recall & Fidelity (20 pts):
-            12 * (2-hop needles pass rate) * (0.85 + 0.15 * depths_run / 4)
-            + 4 * short prompt-logprob fidelity (ΔNLL <= 0.015 full; 0 at +0.135; 1.8 if unverified)
-            + 4 * 32K prompt-logprob fidelity (ΔNLL <= 0.015 full; 0 at +0.135; 1.8 if unverified)
+            12 * (2-hop needles pass rate) * (0.85 + 0.15 * depths_run / depths_total)
+            + 4 * short prompt-logprob fidelity (|ΔNLL| <= 0.015 full; 0 at 0.135; 1.8 if unverified)
+            + 4 * 32K prompt-logprob fidelity (|ΔNLL| <= 0.015 full; 0 at 0.135; 1.8 if unverified)
 
-    55% Real-World Serving Performance:
-      - Real-World Staggered C4 (20 pts): 13 * min(1, 20s / wall_s)
-            + 4 * min(1, 1.5s / max_gap_s) + 3 if all 4 streams complete
-      - Long-Context Prefill & Replay (15 pts): 9 * min(1, geomean(8K..128K) / 6000)
-            + 6 * min(1, 0.20s / replay_32k_ttft_s)
-      - Interactive Decode (12 pts): 12 * min(1, geomean(code, prose, struct) / 100)
-      - Multi-Stream Concurrency (8 pts): 8 * min(1, (0.4*C4 + 0.6*C8) / 220)
+    55% Per-Model Normalized Serving Performance:
+      - Real-World Staggered C4 (20 pts):
+            Standard families: 14 * (best_wall / wall) + 3 * min(1, 2.0s / max_gap_s)
+                + 3 * visible_completion_rate
+            Always-thinking families (no thinking-off switch on official template):
+                17 * (best_wall / wall) + 3 * token_completion_rate
+      - Long-Context Prefill & Replay (15 pts):
+            9 * mean(cold_d / best_cold_d across depths run) * (0.85 + 0.15 * depths_run / max_depths)
+                (or 25% = 2.25 conservative credit on chat-only engines that passed long-context lanes)
+            + 6 * log_speedup_score(cold_ttft / replay_ttft; full 6 at <=0.25s or >=30x; 0 at <=1x)
+      - Interactive Decode (12 pts): 12 * (geomean(code, prose, struct) / best_family_geomean)
+      - Multi-Stream Concurrency (8 pts): 8 * ((0.4*C4 + 0.6*C8) / best_family_conc)
     """
+    fam = family_anchor or {}
+
     # 1. Agentic Quality & Output Gates (25)
     q = metrics["quality"]
     q_rate = (q["passed"] / q["total"]) if q["total"] else 0.0
@@ -132,45 +210,80 @@ def compute_composite(metrics, fidelity_anchor=None):
 
     # 3. Real-World Staggered C4 (20)
     c4 = metrics["c4"]
+    best_wall = fam.get("best_c4_wall_s")
+    always_thinking = bool(fam.get("c4_always_thinking"))
+    c4_wall_pts = 0.0
+    c4_gap_pts = 0.0
+    c4_comp_pts = 0.0
     if c4 and c4.get("median_wall_s"):
-        wall_pts = 13.0 * min(1.0, 20.0 / max(c4["median_wall_s"], 1.0))
-        gap = c4.get("max_gap_s")
-        gap_pts = 4.0 * min(1.0, 1.5 / max(gap, 0.1)) if gap is not None else 0.0
-        comp_pts = 3.0 if c4.get("all_complete") else 0.0
-        p_c4 = wall_pts + gap_pts + comp_pts
+        wall = max(c4["median_wall_s"], 0.1)
+        ref_wall = best_wall if best_wall else wall
+        wall_ratio = min(1.0, ref_wall / wall)
+        if always_thinking:
+            tok_rate = c4.get("token_completion_rate")
+            if tok_rate is None:
+                tok_rate = 1.0 if c4.get("all_complete") else 0.0
+            c4_wall_pts = 17.0 * wall_ratio
+            c4_comp_pts = 3.0 * min(1.0, max(0.0, tok_rate))
+        else:
+            c4_wall_pts = 14.0 * wall_ratio
+            gap = c4.get("max_gap_s")
+            c4_gap_pts = 3.0 * min(1.0, 2.0 / max(gap, 0.1)) if gap is not None else 0.0
+            vis_rate = c4.get("visible_completion_rate")
+            if c4.get("all_complete"):
+                c4_comp_pts = 3.0
+            elif vis_rate is not None:
+                c4_comp_pts = 3.0 * min(1.0, max(0.0, vis_rate))
+        p_c4 = c4_wall_pts + c4_gap_pts + c4_comp_pts
     else:
         p_c4 = 0.0
 
-    # 4. Long-Context Prefill & Prefix Replay (15)
+    # 4. Long-Context Prefill & Prefix Replay (15 = 9 cold + 6 replay)
     pf = metrics["prefill"]
-    cold_vals = [
-        pf[d]["cold_tokens_s"]
-        for d in ("8192", "32768", "65536", "131072")
-        if d in pf and not pf[d].get("skip") and pf[d].get("cold_tokens_s")
-    ]
-    cold_gm = _geomean(cold_vals)
-    cold_pts = 9.0 * min(1.0, cold_gm / 6000.0) if cold_gm else 0.0
-    rep32 = pf.get("32768", {}).get("replay_ttft_s")
-    if rep32 is None:
-        rep32 = pf.get("8192", {}).get("replay_ttft_s")
-    replay_pts = 6.0 * min(1.0, 0.20 / max(rep32, 0.01)) if rep32 is not None else 0.0
+    best_cold = fam.get("best_cold_by_depth") or {}
+    max_depths = max(int(fam.get("max_prefill_depths") or 0), 1)
+    cold_ratios = []
+    for d in PREFILL_SCORED_DEPTHS:
+        row = pf.get(d)
+        if row and not row.get("skip") and row.get("cold_tokens_s"):
+            denom = best_cold.get(d) or row["cold_tokens_s"]
+            cold_ratios.append(min(1.0, row["cold_tokens_s"] / max(denom, 1e-6)))
+
+    cold_unverified = False
+    if cold_ratios:
+        cov = 0.85 + 0.15 * min(1.0, len(cold_ratios) / max_depths)
+        cold_pts = 9.0 * (sum(cold_ratios) / len(cold_ratios)) * cov
+    else:
+        has_long_proof = bool((c4 and c4.get("median_wall_s")) or (needles and needles.get("total")))
+        cold_unverified = has_long_proof
+        cold_pts = 9.0 * PREFILL_UNVERIFIED_CREDIT if has_long_proof else 0.0
+
+    replay_pts = 0.0
+    replay_speedup = None
+    for d in ("32768", "8192"):
+        row = pf.get(d) or {}
+        if not row.get("skip") and row.get("replay_ttft_s") is not None and row.get("cold_ttft_s"):
+            rep_t = row["replay_ttft_s"]
+            cold_t = row["cold_ttft_s"]
+            speedup = cold_t / max(rep_t, 0.001)
+            replay_speedup = _round(speedup, 1)
+            if rep_t <= REPLAY_INSTANT_TTFT_S:
+                replay_pts = 6.0
+            elif speedup > 1.0:
+                replay_pts = 6.0 * min(1.0, max(0.0, math.log(speedup) / math.log(REPLAY_FULL_SPEEDUP)))
+            break
     p_prefill = cold_pts + replay_pts
 
     # 5. Interactive Decode (12)
     dec = metrics["decode"]
     dec_gm = _geomean([dec.get(k, {}).get("tokens_s") for k in ("code", "prose", "structured")])
-    p_decode = 12.0 * min(1.0, dec_gm / 100.0) if dec_gm else 0.0
+    best_dec = fam.get("best_decode_gm") or dec_gm
+    p_decode = 12.0 * min(1.0, dec_gm / max(best_dec, 1e-6)) if (dec_gm and best_dec) else 0.0
 
     # 6. Multi-Stream Concurrency (8)
-    conc = metrics["concurrency"]
-    c4_agg = conc.get("4", {}).get("aggregate_tokens_s")
-    c8_agg = conc.get("8", {}).get("aggregate_tokens_s")
-    if c4_agg is not None and c8_agg is not None:
-        p_conc = 8.0 * min(1.0, (0.4 * c4_agg + 0.6 * c8_agg) / 220.0)
-    elif c8_agg is not None:
-        p_conc = 8.0 * min(1.0, c8_agg / 220.0)
-    else:
-        p_conc = 0.0
+    cm = _conc_weighted(metrics["concurrency"])
+    best_conc = fam.get("best_conc_weighted") or cm
+    p_conc = 8.0 * min(1.0, cm / max(best_conc, 1e-6)) if (cm and best_conc) else 0.0
 
     total = p_quality + p_fidelity + p_c4 + p_prefill + p_decode + p_conc
     return {
@@ -187,6 +300,14 @@ def compute_composite(metrics, fidelity_anchor=None):
             "needles": round(p_needles, 1),
             "fidelity_short": round(p_fid_short, 1),
             "fidelity_32k": round(p_fid_long, 1),
+            "c4_wall": round(c4_wall_pts, 1),
+            "c4_gap": round(c4_gap_pts, 1),
+            "c4_complete": round(c4_comp_pts, 1),
+            "c4_always_thinking": always_thinking,
+            "cold_prefill": round(cold_pts, 1),
+            "cold_prefill_unverified": cold_unverified,
+            "replay": round(replay_pts, 1),
+            "replay_speedup": replay_speedup,
         },
     }
 
@@ -223,11 +344,11 @@ def load_and_validate_run(run_dir: Path):
         return None, errors
 
     lanes = dict(result["lanes"])
-    if conc_path.is_file():
+    if "concurrency" not in lanes and conc_path.is_file():
         conc_data = json.loads(conc_path.read_text())
         if "lanes" in conc_data and "concurrency" in conc_data["lanes"]:
             lanes["concurrency"] = conc_data["lanes"]["concurrency"]
-        elif isinstance(conc_data, dict) and "1" in conc_data:
+        elif isinstance(conc_data, dict) and isinstance(conc_data.get("1"), dict) and "aggregate_tokens_s" in conc_data["1"]:
             lanes["concurrency"] = conc_data
 
     appliance = result["appliance"]
@@ -284,6 +405,9 @@ def load_and_validate_run(run_dir: Path):
     measured_walls = []
     measured_gaps = []
     measured_all_complete = True
+    measured_streams_total = 0
+    measured_streams_tok_done = 0
+    measured_streams_vis_done = 0
     for name, row in c4_lane.items():
         streams = row.get("streams", [])
         gaps = [s["max_visible_gap_s"] for s in streams if s.get("max_visible_gap_s") is not None]
@@ -303,6 +427,13 @@ def load_and_validate_run(run_dir: Path):
                 measured_gaps.append(max_gap)
             if not complete:
                 measured_all_complete = False
+            for s in streams:
+                measured_streams_total += 1
+                ct = (s.get("usage") or {}).get("completion_tokens") or 0
+                if ct >= 350 or (complete and ct == 0):
+                    measured_streams_tok_done += 1
+                if s.get("max_visible_gap_s") is not None or complete:
+                    measured_streams_vis_done += 1
 
     c4_summary = None
     if c4_rounds:
@@ -310,6 +441,8 @@ def load_and_validate_run(run_dir: Path):
             "median_wall_s": _round(median(measured_walls), 2) if measured_walls else None,
             "max_gap_s": _round(max(measured_gaps), 2) if measured_gaps else None,
             "all_complete": measured_all_complete,
+            "token_completion_rate": _round(measured_streams_tok_done / measured_streams_total, 4) if measured_streams_total else None,
+            "visible_completion_rate": _round(measured_streams_vis_done / measured_streams_total, 4) if measured_streams_total else None,
             "rounds": c4_rounds,
         }
 
@@ -542,15 +675,25 @@ def build(check_only=False):
                 "long_32k_tier": l_tier,
             }
 
+    # Compute per-model_family serving anchors for fair relative speed scoring
+    by_family = {}
+    for r in runs:
+        by_family.setdefault(r["model_family"], []).append(r)
+    family_anchors = {
+        fam: compute_family_anchors(fam_runs)
+        for fam, fam_runs in sorted(by_family.items())
+    }
+
     for r in runs:
         anc = fidelity_anchors.get(r["model_display"], {})
+        fam_anc = family_anchors.get(r["model_family"], {})
         fid = r["metrics"].get("fidelity")
         if fid and fid.get("supported"):
             if fid.get("short_nll") is not None and anc.get("short_nll") is not None:
                 fid["short_delta_nll"] = _round(fid["short_nll"] - anc["short_nll"], 4)
             if fid.get("long_32k_nll") is not None and anc.get("long_32k_nll") is not None:
                 fid["long_32k_delta_nll"] = _round(fid["long_32k_nll"] - anc["long_32k_nll"], 4)
-        r["composite"] = compute_composite(r["metrics"], fidelity_anchor=anc)
+        r["composite"] = compute_composite(r["metrics"], fidelity_anchor=anc, family_anchor=fam_anc)
 
     runs.sort(key=lambda r: (-r["composite"]["total"], r["id"]))
 
@@ -570,10 +713,11 @@ def build(check_only=False):
     tiers = sorted(tier_lookup.values(), key=lambda x: (-x["min_memory_gb"], x["id"]))
 
     payload = {
-        "schema_version": 4,
+        "schema_version": 5,
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
         "scoring_weights": SCORING_WEIGHTS,
         "fidelity_anchors": fidelity_anchors,
+        "family_anchors": family_anchors,
         "run_count": len(runs),
         "tiers": tiers,
         "model_families": families,
