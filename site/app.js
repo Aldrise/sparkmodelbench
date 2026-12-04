@@ -1545,7 +1545,7 @@
     });
 
     try {
-      const res = await fetch("data/leaderboard.json");
+      const res = await fetch("data/leaderboard.json", { cache: "no-cache" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       state.data = await res.json();
       assignColors(state.data.runs);
