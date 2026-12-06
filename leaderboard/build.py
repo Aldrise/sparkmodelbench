@@ -592,6 +592,10 @@ def load_and_validate_run(run_dir: Path):
 
     compiled = {
         "id": entry["id"],
+        "package": entry.get("package") or entry["id"],
+        "is_current_best": True,
+        "superseded_by": None,
+        "history_count": 0,
         "date": entry["date"],
         "model_family": entry["model_family"],
         "model_display": entry["model_display"],
@@ -675,27 +679,58 @@ def build(check_only=False):
                 "long_32k_tier": l_tier,
             }
 
-    # Compute per-model_family serving anchors for fair relative speed scoring
-    by_family = {}
-    for r in runs:
-        by_family.setdefault(r["model_family"], []).append(r)
-    family_anchors = {
-        fam: compute_family_anchors(fam_runs)
-        for fam, fam_runs in sorted(by_family.items())
-    }
+    def _score_runs(active_only_anchors=False):
+        by_family = {}
+        for r in runs:
+            if active_only_anchors and not r.get("is_current_best", True):
+                continue
+            by_family.setdefault(r["model_family"], []).append(r)
+        fam_anchors = {
+            fam: compute_family_anchors(fam_runs)
+            for fam, fam_runs in sorted(by_family.items())
+        }
+        for r in runs:
+            anc = fidelity_anchors.get(r["model_display"], {})
+            fam_anc = fam_anchors.get(r["model_family"], {})
+            fid = r["metrics"].get("fidelity")
+            if fid and fid.get("supported"):
+                if fid.get("short_nll") is not None and anc.get("short_nll") is not None:
+                    fid["short_delta_nll"] = _round(fid["short_nll"] - anc["short_nll"], 4)
+                if fid.get("long_32k_nll") is not None and anc.get("long_32k_nll") is not None:
+                    fid["long_32k_delta_nll"] = _round(fid["long_32k_nll"] - anc["long_32k_nll"], 4)
+            r["composite"] = compute_composite(r["metrics"], fidelity_anchor=anc, family_anchor=fam_anc)
+        return fam_anchors
 
-    for r in runs:
-        anc = fidelity_anchors.get(r["model_display"], {})
-        fam_anc = family_anchors.get(r["model_family"], {})
-        fid = r["metrics"].get("fidelity")
-        if fid and fid.get("supported"):
-            if fid.get("short_nll") is not None and anc.get("short_nll") is not None:
-                fid["short_delta_nll"] = _round(fid["short_nll"] - anc["short_nll"], 4)
-            if fid.get("long_32k_nll") is not None and anc.get("long_32k_nll") is not None:
-                fid["long_32k_delta_nll"] = _round(fid["long_32k_nll"] - anc["long_32k_nll"], 4)
-        r["composite"] = compute_composite(r["metrics"], fidelity_anchor=anc, family_anchor=fam_anc)
+    # Pass 1: score all runs to determine the current best measurement per (model_family, tp_tier, package)
+    _score_runs(active_only_anchors=False)
 
-    runs.sort(key=lambda r: (-r["composite"]["total"], r["id"]))
+    by_package = {}
+    for r in runs:
+        pkg_key = (r["model_family"], r["tp_tier"], r["package"])
+        by_package.setdefault(pkg_key, []).append(r)
+
+    for pkg_runs in by_package.values():
+        pkg_runs.sort(key=lambda r: (-r["composite"]["total"], r["date"], r["id"]))
+        # Tie-break equal SparkIndex by newest date descending
+        best_score = pkg_runs[0]["composite"]["total"]
+        tied = [r for r in pkg_runs if r["composite"]["total"] == best_score]
+        tied.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
+        winner = tied[0]
+        hist_count = len(pkg_runs) - 1
+        for r in pkg_runs:
+            r["history_count"] = hist_count
+            if r["id"] == winner["id"]:
+                r["is_current_best"] = True
+                r["superseded_by"] = None
+            else:
+                r["is_current_best"] = False
+                r["superseded_by"] = winner["id"]
+
+    # Pass 2: compute live family anchors strictly from current-best runs so archived versions
+    # never distort the active leaderboard ceiling, while still scoring history on the same scale.
+    family_anchors = _score_runs(active_only_anchors=True)
+
+    runs.sort(key=lambda r: (not r["is_current_best"], -r["composite"]["total"], r["id"]))
 
     families = sorted({r["model_family"] for r in runs})
     hardware_groups = sorted({r["hardware_group"] for r in runs})
@@ -712,13 +747,15 @@ def build(check_only=False):
             tier_lookup[t]["min_memory_gb"] = min(tier_lookup[t]["min_memory_gb"], r["min_memory_gb"])
     tiers = sorted(tier_lookup.values(), key=lambda x: (-x["min_memory_gb"], x["id"]))
 
+    active_count = sum(1 for r in runs if r["is_current_best"])
     payload = {
-        "schema_version": 5,
+        "schema_version": 6,
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
         "scoring_weights": SCORING_WEIGHTS,
         "fidelity_anchors": fidelity_anchors,
         "family_anchors": family_anchors,
         "run_count": len(runs),
+        "active_run_count": active_count,
         "tiers": tiers,
         "model_families": families,
         "hardware_groups": hardware_groups,

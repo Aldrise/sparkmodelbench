@@ -47,6 +47,7 @@
     search: "",
     sortKey: "composite",
     sortDir: "desc",
+    showHistory: false,
     activeRunId: null,
     openCharts: new Set(),
     chartModeByModel: new Map(),
@@ -121,6 +122,7 @@
     const search = overrides.search !== undefined ? overrides.search : state.search;
     const sortKey = overrides.sortKey !== undefined ? overrides.sortKey : state.sortKey;
     const sortDir = overrides.sortDir !== undefined ? overrides.sortDir : state.sortDir;
+    const showHistory = overrides.showHistory !== undefined ? overrides.showHistory : state.showHistory;
     const runId = overrides.runId !== undefined ? overrides.runId : state.activeRunId;
     const chartMode =
       overrides.chart !== undefined
@@ -144,6 +146,7 @@
       params.set("sort", "composite");
       params.set("dir", "asc");
     }
+    if (showHistory) params.set("history", "1");
     if (chartMode && chartMode !== "composite") {
       params.set("chart", chartMode);
     }
@@ -200,6 +203,7 @@
     state.fidelity = "all";
     state.sortKey = "composite";
     state.sortDir = "desc";
+    state.showHistory = false;
     state.activeRunId = null;
     state.openCharts.clear();
     state.chartModeByModel.clear();
@@ -220,6 +224,9 @@
     if (VALID_FIDELITIES.has(rawFid)) {
       state.fidelity = rawFid;
     }
+
+    const rawHist = (params.get("history") || "").trim().toLowerCase();
+    state.showHistory = rawHist === "1" || rawHist === "true" || rawHist === "all";
 
     const rawSort = (params.get("sort") || "").trim().toLowerCase();
     if (VALID_SORT_KEYS.has(rawSort)) {
@@ -269,16 +276,43 @@
     updateDocumentTitle();
   }
 
-  function syncToolbarControls() {
-    const tierTabs = $("tierTabs");
-    if (tierTabs) {
-      tierTabs.querySelectorAll(".tab-btn").forEach((b) => {
-        const act = b.dataset.tier === state.tier;
-        b.classList.toggle("tier-active", act);
-        b.setAttribute("aria-selected", String(act));
+  function visibleBaseRuns() {
+    if (!state.data) return [];
+    return state.showHistory
+      ? state.data.runs
+      : state.data.runs.filter((r) => r.is_current_best !== false);
+  }
+
+  function packageHistoryFor(run) {
+    if (!state.data || !run) return [];
+    const pkg = run.package || run.id;
+    return state.data.runs
+      .filter(
+        (x) =>
+          (x.package || x.id) === pkg &&
+          x.model_family === run.model_family &&
+          x.tp_tier === run.tp_tier
+      )
+      .sort((a, b) => {
+        if ((b.is_current_best !== false) !== (a.is_current_best !== false)) {
+          return b.is_current_best !== false ? 1 : -1;
+        }
+        return (b.date || "").localeCompare(a.date || "") || (b.composite?.total || 0) - (a.composite?.total || 0);
       });
-    }
+  }
+
+  function syncToolbarControls() {
+    renderTierTabs();
     renderModelTabs();
+    const histBtn = $("historyToggle");
+    if (histBtn && state.data) {
+      const archived = state.data.runs.filter((r) => r.is_current_best === false).length;
+      histBtn.hidden = archived === 0;
+      histBtn.classList.toggle("active", state.showHistory);
+      histBtn.setAttribute("aria-pressed", String(state.showHistory));
+      const cnt = $("historyCount");
+      if (cnt) cnt.textContent = state.showHistory ? `all ${state.data.runs.length}` : `+${archived}`;
+    }
     const fidEl = $("fidelityFilter");
     if (fidEl) fidEl.value = state.fidelity;
     const searchEl = $("searchInput");
@@ -437,7 +471,7 @@
 
   function filteredRuns() {
     const q = state.search.trim().toLowerCase();
-    return state.data.runs.filter((r) => {
+    return visibleBaseRuns().filter((r) => {
       if (state.tier !== "all" && r.tp_tier !== state.tier) return false;
       if (state.model !== "all" && r.model_family !== state.model) return false;
       if (state.fidelity !== "all" && r.fidelity !== state.fidelity) return false;
@@ -462,10 +496,12 @@
     });
   }
 
-  function initToolbar() {
+  function renderTierTabs() {
     const tierTabs = $("tierTabs");
-    const tierCounts = { all: state.data.runs.length };
-    for (const r of state.data.runs) {
+    if (!tierTabs || !state.data) return;
+    const base = visibleBaseRuns();
+    const tierCounts = { all: base.length };
+    for (const r of base) {
       tierCounts[r.tp_tier] = (tierCounts[r.tp_tier] || 0) + 1;
     }
 
@@ -478,6 +514,11 @@
         </button>`;
       })
       .join("");
+  }
+
+  function initToolbar() {
+    const tierTabs = $("tierTabs");
+    renderTierTabs();
 
     tierTabs.addEventListener("click", (e) => {
       const btn = e.target.closest(".tab-btn");
@@ -494,7 +535,17 @@
       render();
     });
 
-    renderModelTabs();
+    const histBtn = $("historyToggle");
+    if (histBtn) {
+      histBtn.addEventListener("click", () => {
+        state.showHistory = !state.showHistory;
+        syncToolbarControls();
+        syncUrl(true);
+        render();
+      });
+    }
+
+    syncToolbarControls();
 
     $("fidelityFilter").value = state.fidelity;
     $("fidelityFilter").addEventListener("change", (e) => {
@@ -513,7 +564,7 @@
 
   function renderModelTabs() {
     const modelTabs = $("modelTabs");
-    const scoped = state.data.runs.filter((r) => state.tier === "all" || r.tp_tier === state.tier);
+    const scoped = visibleBaseRuns().filter((r) => state.tier === "all" || r.tp_tier === state.tier);
     const counts = { all: scoped.length };
     const order = [];
     for (const r of scoped) {
@@ -649,13 +700,19 @@
         }
 
         const variantTag = r.model_display !== modelFamily ? `<span class="badge badge-neutral">${esc(r.model_display)}</span>` : "";
+        const isArchived = r.is_current_best === false;
+        const histTag = isArchived
+          ? `<span class="badge badge-archived" title="Historical measurement; click to compare versions">historical</span>`
+          : r.history_count > 0
+            ? `<span class="badge badge-history" title="Click row to compare ${r.history_count + 1} recorded versions for this package">+${r.history_count} prev</span>`
+            : "";
 
         const bar = (val, max) =>
           val !== null
             ? `<div class="mini-bar"><div class="mini-bar-fill" style="width:${Math.max(4, (val / max) * 100)}%;background:${c}"></div></div>`
             : "";
 
-        return `<tr data-id="${esc(r.id)}">
+        return `<tr data-id="${esc(r.id)}" class="${isArchived ? "row-archived" : ""}">
           <td class="col-rank ${i === 0 ? "rank-1" : ""}">${i + 1}</td>
           <td>
             <div class="model-cell">
@@ -671,6 +728,7 @@
                 ${r.context_limit ? `<span>· ${fmtCtx(r.context_limit)}</span>` : ""}
                 ${gateHtml}
                 ${coldHtml}
+                ${histTag}
               </div>
             </div>
           </td>
@@ -1226,6 +1284,16 @@
       </div>`);
     }
 
+    if (r.is_current_best === false && r.superseded_by) {
+      const best = state.data.runs.find((x) => x.id === r.superseded_by);
+      if (best) {
+        sections.push(`<div class="superseded-banner">
+          <span><strong>Historical measurement</strong> — superseded on the main list by <strong>${esc(best.engine_display)}</strong> (${fmt(best.composite?.total, 1)}).</span>
+          <button class="btn btn-ghost" data-open-run="${esc(best.id)}" type="button">View current best →</button>
+        </div>`);
+      }
+    }
+
     const links = [
       `<button id="drawerCopyLink" class="btn btn-ghost share-link-btn" type="button">Copy Run Link ↗</button>`,
     ];
@@ -1233,6 +1301,36 @@
     if (r.source_url) links.push(`<a class="btn btn-ghost" href="${esc(r.source_url)}" target="_blank" rel="noopener">Source Repo &amp; Receipts ↗</a>`);
     links.push(`<a class="btn btn-ghost" href="https://github.com/Enntity/sparkmodelbench/tree/main/leaderboard/runs/${esc(r.id)}" target="_blank" rel="noopener">Raw result.json ↗</a>`);
     sections.push(`<div class="drawer-links">${links.join("")}</div>`);
+
+    const pkgRuns = packageHistoryFor(r);
+    if (pkgRuns.length > 1) {
+      sections.push(`<div class="drawer-section">
+        <h3>Package Version History (${pkgRuns.length} recorded measurements)</h3>
+        <table class="sub-table">
+          <thead><tr><th>Date</th><th>Version</th><th class="num">SparkIndex</th><th class="num">Quality</th><th class="num">Code</th><th class="num">C8 Agg</th><th>Status</th></tr></thead>
+          <tbody>
+            ${pkgRuns
+              .map((pr) => {
+                const isThis = pr.id === r.id;
+                const isBest = pr.is_current_best !== false;
+                const stBadge = isBest
+                  ? `<span class="badge badge-pass">${isThis ? "Current · Viewing" : "Current best"}</span>`
+                  : `<span class="badge ${isThis ? "badge-history" : "badge-archived"}">${isThis ? "Viewing" : "Historical"}</span>`;
+                return `<tr class="history-row-clickable ${isThis ? "history-row-current" : ""}" data-open-run="${esc(pr.id)}">
+                  <td class="mono">${esc(pr.date)}</td>
+                  <td>${esc(pr.engine_display)}</td>
+                  <td class="num mono">${fmt(pr.composite?.total, 1)}</td>
+                  <td class="num">${pr.metrics.quality.passed}/${pr.metrics.quality.total}</td>
+                  <td class="num">${fmt(pr.metrics.decode.code?.tokens_s, 1)}</td>
+                  <td class="num">${fmt(pr.metrics.concurrency["8"]?.aggregate_tokens_s, 1)}</td>
+                  <td>${stBadge}</td>
+                </tr>`;
+              })
+              .join("")}
+          </tbody>
+        </table>
+      </div>`);
+    }
 
     if (m.quality.tasks.length) {
       sections.push(`<div class="drawer-section">
@@ -1456,6 +1554,12 @@
     </div>`);
 
     $("drawerBody").innerHTML = sections.join("");
+    $("drawerBody").querySelectorAll("[data-open-run]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const nextRun = state.data.runs.find((x) => x.id === el.dataset.openRun);
+        if (nextRun && nextRun.id !== r.id) openDrawer(nextRun, true);
+      });
+    });
     const copyBtn = $("drawerCopyLink");
     if (copyBtn) {
       copyBtn.addEventListener("click", () => {
@@ -1529,6 +1633,7 @@
         state.search = "";
         state.sortKey = "composite";
         state.sortDir = "desc";
+        state.showHistory = false;
         state.openCharts.clear();
         state.chartModeByModel.clear();
         closeDrawer(false);
