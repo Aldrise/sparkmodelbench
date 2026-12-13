@@ -50,6 +50,8 @@ Open `CARD.md` for the combined report. The original RigMark card, JSON and per-
 
 The interactive leaderboard at [enntity.github.io/sparkmodelbench](https://enntity.github.io/sparkmodelbench/) is built from unedited `result.json` bundles under `leaderboard/runs/`. To submit a run, add `leaderboard/runs/<slug>/` with [precision metadata](#submitting-and-reviewing-precision) in `entry.json` and `result.json` (plus optional `concurrency.json`), run `python3 leaderboard/build.py --check`, and open a pull request.
 
+Gold, silver and bronze mark SparkIndex places 1, 2 and 3 within each model family and hardware tier. Each package competes with its best run. Equal scores share a place, so a tie for second gives both runs silver and the next run ranks fourth. Sorting, filtering and showing historical runs leave these ranks unchanged. Select a medal for the score breakdown and run receipt.
+
 ## Serving precision
 
 Select a badge for its meaning and the evidence behind that run. Badges can appear together and add no points. The same rules apply to every publisher, including Enntity, for both current and historical runs.

@@ -29,6 +29,7 @@
   };
 
   const BASE_TITLE = "SparkModelBench · Enntity Labs Inference Leaderboard";
+  const MEDALS = { 1: "Gold", 2: "Silver", 3: "Bronze" };
   const VALID_FIDELITIES = new Set(["all", "native", "lossy", "yellow", "red", "incomplete", "target", "kv", "unknown"]);
   const VALID_CHART_MODES = new Set(["composite", "decode", "prefill", "concurrency", "c4"]);
   const VALID_SORT_KEYS = new Set([
@@ -49,6 +50,7 @@
 
   const state = {
     data: null,
+    standings: new Map(),
     tier: "all",
     model: "all",
     fidelity: "all",
@@ -70,6 +72,28 @@
 
   function chartKey(tierId, modelFamily) {
     return `${tierId}::${modelFamily}`;
+  }
+
+  // Rank current packages once, before any search, filter or display sort.
+  function sparkIndexStandings(runs) {
+    const groups = new Map();
+    for (const run of runs) {
+      if (run.is_current_best === false) continue;
+      const key = chartKey(run.tp_tier, run.model_family);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(run);
+    }
+    const standings = new Map();
+    for (const group of groups.values()) {
+      group.sort((a, b) => b.composite.total - a.composite.total);
+      let rank;
+      group.forEach((run, i) => {
+        // Equal published scores share a place, e.g. 1, 2, 2, 4.
+        if (!i || run.composite.total !== group[i - 1].composite.total) rank = i + 1;
+        standings.set(run.id, { rank, count: group.length });
+      });
+    }
+    return standings;
   }
 
   function tiersForModel(modelFamily) {
@@ -440,6 +464,15 @@
     ].join(" ");
   }
 
+  function rankHtml(run, standing) {
+    if (!standing) return '<span title="Historical run · Unranked">—</span>';
+    const { rank, count } = standing;
+    const medal = MEDALS[rank];
+    if (!medal) return String(rank);
+    const tip = `${medal} medal · SparkIndex #${rank} of ${count} · Show score and receipt`;
+    return pill(run, "score", rank, `rank-medal rank-${rank}`, tip, `${medal} medal · SparkIndex`);
+  }
+
   function coverageFacts(run, facts, link) {
     const gaps = run.badges.incomplete;
     const f = run.metrics.fidelity;
@@ -530,6 +563,13 @@
       } else if (kind === "lossy") {
         const worst = Math.max(f.short_delta_nll ?? -Infinity, f.long_32k_delta_nll ?? -Infinity);
         facts.push(`${run.badges.lossy === "red" ? "Red" : "Yellow"} warning · Largest increase ${fmtSigned(worst, 4)} nats per token`);
+      } else if (kind === "score") {
+        const standing = state.standings.get(run.id);
+        const medal = standing && MEDALS[standing.rank];
+        const place = standing ? `#${standing.rank} of ${standing.count}` : "Historical run · Unranked";
+        facts.push(`${medal ? medal + " medal · " : ""}${place} · ${fmt(run.composite.total, 1)}/100`);
+        facts.push(PILLARS.map(p => `${p.label} ${fmt(run.composite.pillars[p.key], 1)}/${p.max}`).join(" · "));
+        body.push(`Gold, silver and bronze mark the top three SparkIndex places for ${run.model_family} (${run.tp_tier_label}). Only the best run from each package counts. Tied scores share a place. Sorting, filtering and showing history leave the ranks unchanged.`);
       } else {
         facts.push([context, label].filter(Boolean).join(" · "));
       }
@@ -543,7 +583,6 @@
         if (f?.long_32k_delta_nll == null || f?.short_delta_nll == null) body.push("A missing comparison gets a fixed allowance of 1.8 out of 4. That tells us nothing about quality on that text.");
         link(referenceUrl(run), "Reference values");
       }
-      if (kind === "score") facts.push(PILLARS.map(p => `${p.label} ${fmt(run.composite.pillars[p.key], 1)}/${p.max}`).join(" · "));
       if (kind === "quality" && q.has_footnote) facts.push(run.quality_note);
       if (kind === "quality" && q.has_footnote) link(receiptUrl(run, "quality_review.json"), "Reviewed checks");
       if (kind !== "incomplete") {
@@ -817,7 +856,6 @@
     const memRange = runs[0]?.memory_range || "";
     const hwShort = runs[0]?.hardware_short || "";
 
-    const maxScore = Math.max(...runs.map((r) => r.composite?.total || 0), 1);
     const maxCode = Math.max(...runs.map((r) => r.metrics.decode.code?.tokens_s || 0), 1);
     const maxProse = Math.max(...runs.map((r) => r.metrics.decode.prose?.tokens_s || 0), 1);
     const maxStruct = Math.max(...runs.map((r) => r.metrics.decode.structured?.tokens_s || 0), 1);
@@ -828,7 +866,8 @@
     const showBest = runs.length > 1;
 
     const rowsHtml = runs
-      .map((r, i) => {
+      .map((r) => {
+        const standing = state.standings.get(r.id);
         const m = r.metrics;
         const c = colorFor(r);
         const q = m.quality;
@@ -884,7 +923,7 @@
             : "";
 
         return `<tr data-id="${esc(r.id)}" class="${isArchived ? "row-archived" : ""}">
-          <td class="col-rank ${i === 0 ? "rank-1" : ""}">${i + 1}</td>
+          <td class="col-rank">${rankHtml(r, standing)}</td>
           <td>
             <div class="model-cell">
               <div class="model-line">
@@ -905,7 +944,7 @@
           </td>
           <td class="num">
             <div class="metric-cell">
-              ${pill(r, "score", fmt(score, 1), `score-pill ${showBest && score === maxScore ? "top-score" : ""}`)}
+              ${pill(r, "score", fmt(score, 1), `score-pill ${standing?.rank === 1 && standing.count > 1 ? "top-score" : ""}`)}
               ${renderPillarStack(r.composite.pillars)}
             </div>
           </td>
@@ -1002,7 +1041,7 @@
         <table class="leaderboard-table">
           <thead>
             <tr>
-              <th class="col-rank">#</th>
+              <th class="col-rank" aria-label="SparkIndex rank" title="SparkIndex rank within this model and hardware tier">#</th>
               ${thHtml("engine", "Engine &amp; Precision", "", false)}
               ${thHtml("composite", "SparkIndex", "/ 100")}
               ${thHtml("quality", "Quality", "12 tasks")}
@@ -1865,6 +1904,7 @@
       const res = await fetch("data/leaderboard.json?v=8", { cache: "no-cache" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       state.data = await res.json();
+      state.standings = sparkIndexStandings(state.data.runs);
       assignColors(state.data.runs);
       applyUrlParams();
       initToolbar();
