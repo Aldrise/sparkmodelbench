@@ -419,6 +419,11 @@
     return Math.round(Number(v)).toLocaleString("en-US");
   }
 
+  function fmtReplaySpeedup(speedup) {
+    if (speedup == null) return "";
+    return `${speedup >= 10 ? Math.round(speedup) : fmt(speedup, 1)}×`;
+  }
+
   function fmtSigned(v, digits = 4) {
     if (v === null || v === undefined || Number.isNaN(v)) return "—";
     const n = Number(v);
@@ -532,7 +537,7 @@
     memory: ["Memory estimate", "This is the estimated memory range for the setup, in gigabytes. It helps you judge what may fit on your hardware. It does not affect the score."],
     tasks: ["Task quality and completion", "Up to 20 points come from passing the task checks and 5 from completing the requested outputs in the speed tests."],
     recall: ["Recall and prompt NLL", "Finding facts in long text earns up to 12 points. Predicting the words of a fixed text earns up to 4 points each for short and long inputs."],
-    prefill: ["Reading and reusing text", "We time how quickly the server reads a new prompt and how much faster it starts answering when the same text is sent again."],
+    prefill: ["Reading and reusing text", "We send the same prompt twice and compare the time to the first token. At 1.0×, both requests took about the same time to start answering. Timing alone cannot tell us whether caching was enabled."],
     decode: ["Writing speed", "This measures how quickly the model writes code, prose and structured text for one user. Higher is faster."],
     concurrency: ["Serving several people", "This measures how much text the server can produce in total for four or eight requests at once. Higher is faster."],
   };
@@ -885,7 +890,7 @@
         const struct = m.decode.structured?.tokens_s ?? null;
         const p32 = m.prefill["32768"]?.cold_tokens_s ?? null;
         const rep32 = m.prefill["32768"]?.replay_ttft_s ?? null;
-        const repSpd = sub.replay_speedup;
+        const repSpd = fmtReplaySpeedup(sub.replay_speedup);
         const c4 = m.c4?.median_wall_s ?? null;
         const c4AlwaysThink = Boolean(sub.c4_always_thinking);
         const c4Inc = m.c4 && (c4AlwaysThink ? (m.c4.token_completion_rate ?? 1) < 1 : !m.c4.all_complete);
@@ -984,7 +989,7 @@
           </td>
           <td class="num">
             <span class="metric-main ${showBest && rep32 === bestRep32 ? "metric-best" : ""}">${rep32 !== null ? `${fmt(rep32, 2)}s` : "—"}</span>
-            ${rep32 !== null && repSpd != null ? `<div class="metric-sub">${repSpd >= 1.15 ? `${repSpd >= 10 ? Math.round(repSpd) : fmt(repSpd, 1)}×` : "no cache"}</div>` : ""}
+            ${rep32 !== null && repSpd ? `<div class="metric-sub">${repSpd}</div>` : ""}
           </td>
           <td class="num">
             <div class="metric-cell">
@@ -1281,8 +1286,8 @@
         if (p.key === "fidelity") {
           detail = `<br><span style='color:var(--text-muted)'>Needles ${fmt(sub.needles, 1)}/12 · Short ${nllPoints(r, "short", sub.fidelity_short)} · 32K ${nllPoints(r, "long_32k", sub.fidelity_32k)}</span>`;
         } else if (p.key === "prefill") {
-          const spd = sub.replay_speedup != null ? ` (${sub.replay_speedup >= 10 ? Math.round(sub.replay_speedup) : fmt(sub.replay_speedup, 1)}×)` : "";
-          detail = `<br><span style='color:var(--text-muted)'>Cold ${fmt(sub.cold_prefill, 1)}/9${sub.cold_prefill_unverified ? " (unver)" : ""} · Replay ${fmt(sub.replay, 1)}/6${spd}</span>`;
+          const spd = fmtReplaySpeedup(sub.replay_speedup);
+          detail = `<br><span style='color:var(--text-muted)'>Cold ${fmt(sub.cold_prefill, 1)}/9${sub.cold_prefill_unverified ? " (unver)" : ""} · Replay ${fmt(sub.replay, 1)}/6${spd ? ` (${spd})` : ""}</span>`;
         } else if (p.key === "c4") {
           detail = sub.c4_always_thinking
             ? `<br><span style='color:var(--text-muted)'>Wall ${fmt(sub.c4_wall, 1)}/17 · Complete ${fmt(sub.c4_complete, 1)}/3</span>`
@@ -1472,13 +1477,11 @@
     const sections = [];
 
     const sub = r.composite.subscores || {};
-    const repSpdLabel = sub.replay_speedup != null
-      ? (sub.replay_speedup >= 1.15 ? ` (${sub.replay_speedup >= 10 ? Math.round(sub.replay_speedup) : fmt(sub.replay_speedup, 1)}×)` : " (no cache)")
-      : "";
+    const repSpd = fmtReplaySpeedup(sub.replay_speedup);
     const c4SubTxt = sub.c4_always_thinking
       ? `C4: ${fmt(sub.c4_wall, 1)}/17 wall + ${fmt(sub.c4_complete, 1)}/3 tok`
       : `C4: ${fmt(sub.c4_wall, 1)}/14 wall + ${fmt(sub.c4_gap, 1)}/3 gap + ${fmt(sub.c4_complete, 1)}/3 comp`;
-    const prefSubTxt = `Prefill: ${fmt(sub.cold_prefill, 1)}/9 cold${sub.cold_prefill_unverified ? " (unver)" : ""} + ${fmt(sub.replay, 1)}/6 replay${repSpdLabel}`;
+    const prefSubTxt = `Prefill: ${fmt(sub.cold_prefill, 1)}/9 cold${sub.cold_prefill_unverified ? " (unver)" : ""} + ${fmt(sub.replay, 1)}/6 replay${repSpd ? ` (${repSpd})` : ""}`;
     const fidSubTxt = `${fmt(sub.needles, 1)}/12 needles + ${nllPoints(r, "short", sub.fidelity_short)} short + ${nllPoints(r, "long_32k", sub.fidelity_32k)} 32K`;
 
     sections.push(`<div class="drawer-score-card">
