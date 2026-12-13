@@ -5,8 +5,14 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
 from statistics import median
 import sys
+
+if __package__:
+    from . import policy
+else:
+    import policy
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS_DIR = ROOT / "leaderboard" / "runs"
@@ -22,11 +28,11 @@ REQUIRED_ENTRY_FIELDS = (
     "hardware_short",
     "hardware_group",
     "precision_short",
-    "fidelity",
+    "precision",
+    "precision_detail",
     "provenance",
 )
 VALID_PROVENANCE = {"enntity-verified", "community"}
-VALID_FIDELITY = {"lossless", "calibrated", "lossy"}
 
 SCORING_WEIGHTS = {
     "quality": 25,
@@ -37,7 +43,7 @@ SCORING_WEIGHTS = {
     "concurrency": 8,
 }
 
-# Fixed distribution-fidelity anchors (nats above per-model reference NLL).
+# Excess prompt NLL in nats above each model's historical reference.
 FIDELITY_DEADBAND_NATS = 0.015
 FIDELITY_SPAN_NATS = 0.12
 FIDELITY_UNVERIFIED_CREDIT = 0.45
@@ -76,15 +82,10 @@ def _conc_weighted(conc):
 
 
 def _nll_bucket_score(mean_nll, ref_nll, non_finite=0, scored_tokens=0, max_pts=4.0):
-    """Score one prompt-logprob bucket (short or 32K) against its official-checkpoint anchor.
-
-    Uses absolute drift |mean_nll - ref_nll| beyond a 0.015-nat kernel-noise deadband so both
-    degraded (+ΔNLL) and logit-flattened/smoothed (-ΔNLL) lossy re-quants are detected fairly.
-    """
+    """Score excess prompt NLL. A lower mean earns no bonus or penalty."""
     if mean_nll is None or ref_nll is None:
         return max_pts * FIDELITY_UNVERIFIED_CREDIT
-    drift = abs(mean_nll - ref_nll)
-    excess = max(0.0, drift - FIDELITY_DEADBAND_NATS)
+    excess = max(0.0, mean_nll - ref_nll - FIDELITY_DEADBAND_NATS)
     base = max_pts * max(0.0, 1.0 - excess / FIDELITY_SPAN_NATS)
     if non_finite and scored_tokens:
         finite_ratio = max(0.0, 1.0 - (non_finite / max(scored_tokens + non_finite, 1)))
@@ -96,7 +97,7 @@ def compute_family_anchors(family_runs):
     """Compute per-model_family serving performance anchors for fair relative scoring."""
     dec_gms = []
     c4_walls = []
-    official_c4 = []
+    c4_samples = []
     best_cold_by_depth = {}
     max_prefill_depths = 0
     conc_vals = []
@@ -110,8 +111,7 @@ def compute_family_anchors(family_runs):
         c4 = m.get("c4")
         if c4 and c4.get("median_wall_s"):
             c4_walls.append(c4["median_wall_s"])
-            if r.get("fidelity") in ("lossless", "calibrated"):
-                official_c4.append(c4)
+            c4_samples.append(c4)
 
         pf = m.get("prefill") or {}
         run_depths = 0
@@ -126,13 +126,12 @@ def compute_family_anchors(family_runs):
         if cm:
             conc_vals.append(cm)
 
-    # Detect always-thinking model families (where official checkpoints lack an
-    # enable_thinking=false toggle and emit all 400 C4 tokens as reasoning).
+    # Estimate always-thinking behavior from the same cohort as wall time.
     always_thinking_count = sum(
-        1 for c in official_c4
+        1 for c in c4_samples
         if c.get("max_gap_s") is None and (c.get("token_completion_rate") or 0.0) >= 0.9
     )
-    c4_always_thinking = bool(official_c4) and (always_thinking_count * 2 >= len(official_c4))
+    c4_always_thinking = bool(c4_samples) and (always_thinking_count * 2 >= len(c4_samples))
 
     return {
         "best_decode_gm": _round(max(dec_gms), 2) if dec_gms else None,
@@ -147,19 +146,19 @@ def compute_family_anchors(family_runs):
 def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
     """Compute transparent 0-100 SparkIndex composite score with 6 pillars.
 
-    45% Absolute Quality, Long-Context Recall & Distribution Fidelity:
+    45% Absolute Quality, Long-Context Recall & Prompt NLL:
       - Agentic Quality & Gates (25 pts): 20 * (12-task quality pass rate)
             + 5 * (15 decode completion gates pass rate)
-      - Long-Context Recall & Fidelity (20 pts):
+      - Long-Context Recall & Prompt NLL (20 pts):
             12 * (2-hop needles pass rate) * (0.85 + 0.15 * depths_run / depths_total)
-            + 4 * short prompt-logprob fidelity (|ΔNLL| <= 0.015 full; 0 at 0.135; 1.8 if unverified)
-            + 4 * 32K prompt-logprob fidelity (|ΔNLL| <= 0.015 full; 0 at 0.135; 1.8 if unverified)
+            + 4 * short prompt-logprob fidelity (ΔNLL <= 0.015 full; 0 at 0.135; 1.8 if unverified)
+            + 4 * 32K prompt-logprob fidelity (ΔNLL <= 0.015 full; 0 at 0.135; 1.8 if unverified)
 
     55% Per-Model Normalized Serving Performance:
       - Real-World Staggered C4 (20 pts):
             Standard families: 14 * (best_wall / wall) + 3 * min(1, 2.0s / max_gap_s)
                 + 3 * visible_completion_rate
-            Always-thinking families (no thinking-off switch on official template):
+            Always-thinking families (inferred from measured streams):
                 17 * (best_wall / wall) + 3 * token_completion_rate
       - Long-Context Prefill & Replay (15 pts):
             9 * mean(cold_d / best_cold_d across depths run) * (0.85 + 0.15 * depths_run / max_depths)
@@ -176,7 +175,7 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
     g_rate = (metrics["gates_passed"] / metrics["gates_total"]) if metrics["gates_total"] else 0.0
     p_quality = 20.0 * q_rate + 5.0 * g_rate
 
-    # 2. Long-Context Recall & Distribution Fidelity (20)
+    # 2. Long-Context Recall & Prompt NLL (20)
     needles = metrics.get("needles")
     if needles and needles.get("total"):
         depths_total = max(int(needles.get("depths_total") or 4), 1)
@@ -312,6 +311,21 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
     }
 
 
+def receipt_lines(entry_text, result_text):
+    """Deep-link to the original JSON without rewriting a submitted receipt."""
+    lines = {}
+    for number, line in enumerate(entry_text.splitlines(), 1):
+        if re.match(r'^\s*"precision"\s*:', line):
+            lines["precision"] = number
+            break
+    # Some keys (e.g. c4) also appear in the protocol before lanes.
+    for number, line in enumerate(result_text.splitlines(), 1):
+        match = re.match(r'^\s*"(appliance|lanes|decode|quality|needles|fidelity|prefill|c4)"\s*:\s*\{', line)
+        if match and (match[1] in ("appliance", "lanes") or "lanes" in lines):
+            lines.setdefault(match[1], number)
+    return lines  # Compact JSON can always link to the file itself.
+
+
 def load_and_validate_run(run_dir: Path):
     errors = []
     entry_path = run_dir / "entry.json"
@@ -323,8 +337,10 @@ def load_and_validate_run(run_dir: Path):
     if not result_path.is_file():
         return None, [f"{run_dir.name}: missing result.json"]
 
-    entry = json.loads(entry_path.read_text())
-    result = json.loads(result_path.read_text())
+    entry_text = entry_path.read_text()
+    result_text = result_path.read_text()
+    entry = json.loads(entry_text)
+    result = json.loads(result_text)
 
     for field in REQUIRED_ENTRY_FIELDS:
         if not entry.get(field):
@@ -336,11 +352,22 @@ def load_and_validate_run(run_dir: Path):
     if entry.get("provenance") not in VALID_PROVENANCE:
         errors.append(f"{run_dir.name}: invalid provenance '{entry.get('provenance')}'")
 
-    if entry.get("fidelity") not in VALID_FIDELITY:
-        errors.append(f"{run_dir.name}: invalid fidelity '{entry.get('fidelity')}' (expected {sorted(VALID_FIDELITY)})")
-
     if "lanes" not in result or "appliance" not in result:
         errors.append(f"{run_dir.name}: result.json missing 'lanes' or 'appliance'")
+        return None, errors
+
+    if any(k in entry for k in ("fidelity", "fidelity_label", "precision_tags", "quality_passed_override", "quality_passed_tasks")):
+        errors.append(f"{run_dir.name}: direct badge and task-count overrides are not allowed")
+    try:
+        tags = policy.precision_tags(entry.get("precision"))
+        policy.check_precision_evidence(entry, result["appliance"])
+        policy.validate_nll(result["lanes"].get("fidelity"), run_dir / "fidelity.json")
+        review = run_dir / "quality_review.json"
+        reviewed = (policy.reviewed_quality(json.loads(review.read_text()), result, entry.get("quality_note"))
+                    if review.is_file() else None)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        errors.append(f"{run_dir.name}: {exc}")
+    if errors:
         return None, errors
 
     lanes = dict(result["lanes"])
@@ -448,7 +475,6 @@ def load_and_validate_run(run_dir: Path):
 
     # Quality summary
     quality_lane = lanes.get("quality", {})
-    quality_passed_tasks = set(entry.get("quality_passed_tasks") or [])
     quality_tasks = []
     q_passed = 0
     q_total = 0
@@ -458,7 +484,7 @@ def load_and_validate_run(run_dir: Path):
         raw_passed = bool(row.get("passed"))
         if raw_passed:
             q_passed += 1
-        eff_passed = (task_name in quality_passed_tasks) if quality_passed_tasks else raw_passed
+        eff_passed = (task_name in reviewed) if reviewed is not None else raw_passed
         wall = row.get("wall_s")
         if isinstance(wall, (int, float)):
             q_wall_total += wall
@@ -472,13 +498,12 @@ def load_and_validate_run(run_dir: Path):
             "failure": row.get("failure"),
         })
 
-    q_override = entry.get("quality_passed_override")
     quality_summary = {
-        "passed": q_override if q_override is not None else q_passed,
+        "passed": sum(t["passed"] for t in quality_tasks),
         "raw_passed": q_passed,
         "total": q_total,
         "total_wall_s": _round(q_wall_total, 1) if q_total else None,
-        "has_footnote": q_override is not None,
+        "has_footnote": reviewed is not None,
         "tasks": quality_tasks,
     }
 
@@ -511,7 +536,7 @@ def load_and_validate_run(run_dir: Path):
             "depths": depths_out,
         }
 
-    # Prompt-logprob distribution fidelity summary
+    # Teacher-forced prompt NLL summary
     fid_lane = lanes.get("fidelity")
     fidelity_summary = None
     if isinstance(fid_lane, dict) and fid_lane:
@@ -592,6 +617,7 @@ def load_and_validate_run(run_dir: Path):
 
     compiled = {
         "id": entry["id"],
+        "receipt_lines": receipt_lines(entry_text, result_text),
         "package": entry.get("package") or entry["id"],
         "is_current_best": True,
         "superseded_by": None,
@@ -609,8 +635,11 @@ def load_and_validate_run(run_dir: Path):
         "min_memory_gb": entry.get("min_memory_gb", 64),
         "memory_range": entry.get("memory_range", ""),
         "precision_short": entry["precision_short"],
-        "fidelity": entry["fidelity"],
-        "fidelity_label": entry.get("fidelity_label", ""),
+        "precision": entry["precision"],
+        "precision_tags": tags,
+        "precision_detail": entry["precision_detail"],
+        "precision_source": entry.get("precision_source", ""),
+        "precision_note": entry.get("precision_note", ""),
         "provenance": entry["provenance"],
         "source_url": entry.get("source_url", ""),
         "card_url": entry.get("card_url", ""),
@@ -648,36 +677,11 @@ def build(check_only=False):
             print(f"VALIDATION ERROR: {err}", file=sys.stderr)
         return 1
 
-    # Compute per-model_display fidelity NLL anchors from highest-tier official checkpoints
-    # (lossless preferred, else calibrated, else all observed finite runs) using their median.
-    fidelity_anchors = {}
-    by_model = {}
-    for r in runs:
-        by_model.setdefault(r["model_display"], []).append(r)
-
-    def _pick_anchor(model_runs, field):
-        for tier in ("lossless", "calibrated", None):
-            vals = []
-            for mr in model_runs:
-                if tier is not None and mr.get("fidelity") != tier:
-                    continue
-                fid = mr["metrics"].get("fidelity") or {}
-                if fid.get("supported") and fid.get(field) is not None:
-                    vals.append(fid[field])
-            if vals:
-                return _round(median(vals), 4), (tier or "observed")
-        return None, None
-
-    for key, model_runs in sorted(by_model.items()):
-        s_val, s_tier = _pick_anchor(model_runs, "short_nll")
-        l_val, l_tier = _pick_anchor(model_runs, "long_32k_nll")
-        if s_val is not None or l_val is not None:
-            fidelity_anchors[key] = {
-                "short_nll": s_val,
-                "short_tier": s_tier,
-                "long_32k_nll": l_val,
-                "long_32k_tier": l_tier,
-            }
+    try:
+        fidelity_anchors = policy.references(runs)
+    except ValueError as exc:
+        print(f"VALIDATION ERROR: {exc}", file=sys.stderr)
+        return 1
 
     def _score_runs(active_only_anchors=False):
         by_family = {}
@@ -749,7 +753,8 @@ def build(check_only=False):
 
     active_count = sum(1 for r in runs if r["is_current_best"])
     payload = {
-        "schema_version": 6,
+        "schema_version": 7,
+        "scoring_version": "2.1",
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
         "scoring_weights": SCORING_WEIGHTS,
         "fidelity_anchors": fidelity_anchors,

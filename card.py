@@ -19,7 +19,7 @@ def render(result):
              "Serving measurements and quality tasks by **Alex Ellis, OpenFaaS Ltd**. "
              "[RigMark](https://github.com/alexellis/rigmark) · "
              "[RigMark Quality](https://github.com/alexellis/rigmark-quality). "
-             "Enntity adds staggered C4, prompt-logprob fidelity, and 2-hop long-context needles.", "",
+             "Enntity adds staggered C4, prompt NLL, and 2-hop long-context needles.", "",
              f"Comparison `{result['comparison_id']}` · suite `{result['suite'][:12]}`", ""]
     if "quality" in lanes:
         lines.extend(["## RigMark Quality · task completion", "", "| Task | Checks passed | Finished | Seconds | Output tokens |",
@@ -30,13 +30,16 @@ def render(result):
         lines.append("")
     if "fidelity" in lanes:
         fid = lanes["fidelity"]
-        lines.extend(["## Enntity · distribution fidelity (prompt-logprob NLL)", ""])
+        lines.extend(["## Enntity · prompt NLL", "",
+                      "Compare matching buckets and tokenizers. Lower NLL means higher geometric mean "
+                      "probability on these tokens. Prompt logprobs cannot establish decode parity.", ""])
         if not fid.get("supported"):
             lines.extend([f"Unsupported: {fid.get('reason', 'unknown')}.", ""])
         else:
             lines.extend(["| Bucket | Scored tokens | Mean NLL (nats) | Perplexity | Non-finite | Seconds |",
                           "|---|---:|---:|---:|---:|---:|"])
-            for label, key in (("Short mix", "short"), ("Long 32K doc", "long_32k"), ("Overall", "overall")):
+            overall = "Overall" if (fid.get("long_32k") or {}).get("mean_nll") is not None else "Overall (short only)"
+            for label, key in (("Short mix", "short"), ("Long 32K doc", "long_32k"), (overall, "overall")):
                 row = fid.get(key)
                 if not row:
                     continue

@@ -8,7 +8,7 @@
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Enntity Labs · SparkModelBench" />
   <meta property="og:title" content="SparkModelBench · Enntity Labs Inference Leaderboard" />
-  <meta property="og:description" content="Per-model, TP-tiered quality, long-context recall, distribution fidelity, and serving rankings for inference engines on NVIDIA DGX Spark." />
+  <meta property="og:description" content="Per-model, TP-tiered quality, long-context recall, prompt NLL, and serving rankings for inference engines on NVIDIA DGX Spark." />
   <meta property="og:url" content="https://enntity.github.io/sparkmodelbench/" />
   <meta property="og:image" content="https://enntity.github.io/sparkmodelbench/assets/social-preview.png" />
   <meta property="og:image:width" content="1280" />
@@ -16,13 +16,13 @@
   <meta property="og:image:alt" content="SparkModelBench · Enntity Labs Inference Leaderboard social preview" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="SparkModelBench · Enntity Labs Inference Leaderboard" />
-  <meta name="twitter:description" content="Per-model, TP-tiered quality, long-context recall, distribution fidelity, and serving rankings for inference engines on NVIDIA DGX Spark." />
+  <meta name="twitter:description" content="Per-model, TP-tiered quality, long-context recall, prompt NLL, and serving rankings for inference engines on NVIDIA DGX Spark." />
   <meta name="twitter:image" content="https://enntity.github.io/sparkmodelbench/assets/social-preview.png" />
   <link rel="icon" type="image/svg+xml" href="assets/enntity_logo_dark.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body>
   <div class="bg-grid" aria-hidden="true"></div>
@@ -65,11 +65,13 @@
         <button id="historyToggle" class="history-btn" type="button" aria-pressed="false" title="Show archived older versions alongside each package's current best" hidden>
           History <span class="tab-count" id="historyCount">0</span>
         </button>
-        <select id="fidelityFilter" class="select-input" aria-label="Filter by fidelity">
-          <option value="all">All Fidelity</option>
-          <option value="lossless">◆ Lossless</option>
-          <option value="calibrated">◈ Calibrated</option>
-          <option value="lossy">⚠ Lossy</option>
+        <select id="fidelityFilter" class="select-input" aria-label="Filter by serving precision">
+          <option value="all">All precision</option>
+          <option value="native">Native</option>
+          <option value="target">Reduced target</option>
+          <option value="kv">Reduced KV</option>
+          <option value="lossy">Any reduction</option>
+          <option value="unknown">Unknown precision</option>
         </select>
         <div class="search-wrap">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -78,6 +80,7 @@
       </div>
     </section>
 
+    <p class="tag-hint">Select any tag for a plain-language explanation. Run tags also link to the original test records.</p>
     <!-- Per-Tier, Per-Model Ranked Leaderboards (immediately above the fold) -->
     <div id="leaderboardRoot" class="tiers-root"></div>
   </main>
@@ -150,33 +153,36 @@
 
       <div class="modal-section">
         <h3>SparkIndex Composite Formula (0–100)</h3>
-        <p>Quality, long-context recall, and distribution fidelity carry <strong>45%</strong> on absolute scales; serving performance carries <strong>55%</strong> normalized <strong>within each model family</strong> so heavy dense models and fast MoE models are scored fairly without cross-model ceiling distortion:</p>
+        <p>Quality, long-context recall, and prompt NLL carry <strong>45%</strong> of the score. Serving performance carries <strong>55%</strong> and is normalized <strong>within each model family</strong>.</p>
         <div class="formula-pillars" style="margin-top:10px">
-          <span class="pillar-chip"><span class="p-dot" style="background:var(--p-quality)"></span><strong>25%</strong> Agentic Quality &amp; Gates (20 from 12 tasks + 5 decode gates)</span>
-          <span class="pillar-chip"><span class="p-dot" style="background:var(--p-fidelity)"></span><strong>20%</strong> Recall &amp; Fidelity (12 from 16K–128K 2-hop needles + 4 short &amp; 4 32K ΔNLL)</span>
-          <span class="pillar-chip"><span class="p-dot" style="background:var(--p-c4)"></span><strong>20%</strong> Staggered C4 (14 relative wall + 3 gap + 3 complete; 17+3 on always-thinking models)</span>
-          <span class="pillar-chip"><span class="p-dot" style="background:var(--p-prefill)"></span><strong>15%</strong> Prefill &amp; Replay (9 per-depth relative cold 8K–128K + 6 log-speedup replay)</span>
-          <span class="pillar-chip"><span class="p-dot" style="background:var(--p-decode)"></span><strong>12%</strong> Interactive Decode (relative geomean code/prose/struct)</span>
-          <span class="pillar-chip"><span class="p-dot" style="background:var(--p-conc)"></span><strong>8%</strong> Concurrency (relative 0.4·C4 + 0.6·C8 aggregate)</span>
+          <button type="button" class="pillar-chip" data-explain="tasks" aria-haspopup="dialog"><span class="p-dot" style="background:var(--p-quality)"></span><strong>25%</strong> Agentic Quality &amp; Gates (20 from 12 tasks + 5 decode gates)</button>
+          <button type="button" class="pillar-chip" data-explain="recall" aria-haspopup="dialog"><span class="p-dot" style="background:var(--p-fidelity)"></span><strong>20%</strong> Recall &amp; NLL (12 from 16K–128K 2-hop needles + 4 short &amp; 4 32K ΔNLL)</button>
+          <button type="button" class="pillar-chip" data-explain="c4" aria-haspopup="dialog"><span class="p-dot" style="background:var(--p-c4)"></span><strong>20%</strong> Staggered C4 (14 relative wall + 3 gap + 3 complete; 17+3 on always-thinking models)</button>
+          <button type="button" class="pillar-chip" data-explain="prefill" aria-haspopup="dialog"><span class="p-dot" style="background:var(--p-prefill)"></span><strong>15%</strong> Prefill &amp; Replay (9 per-depth relative cold 8K–128K + 6 log-speedup replay)</button>
+          <button type="button" class="pillar-chip" data-explain="decode" aria-haspopup="dialog"><span class="p-dot" style="background:var(--p-decode)"></span><strong>12%</strong> Interactive Decode (relative geomean code/prose/struct)</button>
+          <button type="button" class="pillar-chip" data-explain="concurrency" aria-haspopup="dialog"><span class="p-dot" style="background:var(--p-conc)"></span><strong>8%</strong> Concurrency (relative 0.4·C4 + 0.6·C8 aggregate)</button>
         </div>
         <p style="margin-top:10px;font-size:0.8rem">
-          <strong>Fidelity:</strong> Teacher-forced NLL over a frozen mixed-domain short corpus plus a contiguous ~32K codebase document, anchored to the median of each model's highest-tier official checkpoints (<code>|ΔNLL| ≤ 0.015</code> nats = full credit; linear decay to 0 at <code>0.135</code> nats; 45% conservative credit when prompt logprobs are unverified or length-capped).<br />
+          <strong>Prompt NLL</strong> measures how much probability the server assigns to the observed tokens. Each bucket uses a fixed, model-specific <a href="https://github.com/Enntity/sparkmodelbench/blob/main/leaderboard/nll_references.json">historical reference</a>. SparkIndex 2.1 scores excess NLL. A signed ΔNLL ≤ 0.015 earns 4 points, falling linearly to 0 at +0.135 nats. Nonfinite values reduce credit proportionally. Lower NLL earns no bonus. A missing bucket or reference receives 1.8 points by convention. The result cannot establish output parity or isolate the effect of quantization.<br />
           <strong>Prefill &amp; Replay:</strong> Cold prefill averages each run's per-depth ratio against the family leader across 8K–128K (weighted by depth coverage; 25% conservative credit for chat-only engines without <code>/v1/completions</code> that completed long-context lanes). Prefix replay awards full <code>6/6</code> at <code>≤0.25s</code> TTFT or <code>≥30×</code> speedup over cold TTFT, scaling logarithmically down to <code>0/6</code> at <code>1×</code> (no caching).
         </p>
       </div>
 
       <div class="modal-section">
-        <h3>Fidelity Tags</h3>
+        <h3>Serving precision</h3>
+        <p>Lossy means a reduction that can discard numeric information. The tags identify where it happens. Read the task, retrieval and prompt NLL results separately.</p>
         <div class="fidelity-legend">
-          <div><span class="fid-badge fid-lossless">◆ Lossless</span> Unmodified official checkpoint weights + BF16/FP16 KV cache.</div>
-          <div><span class="fid-badge fid-calibrated">◈ Calibrated</span> Official QAD-calibrated checkpoint or low-KL calibrated overlay with high-precision KV.</div>
-          <div><span class="fid-badge fid-lossy">⚠ Lossy</span> Aggressive re-quantization (&lt;4 bpw) or lossy FP8/INT4 KV/dense serving.</div>
+          <div><button type="button" class="fid-badge" data-explain="native" aria-haspopup="dialog">Native</button> Original model release at its shipped precision, with full or bit-exact KV and no reported extra target approximation.</div>
+          <div><button type="button" class="fid-badge" data-explain="target" aria-haspopup="dialog">Reduced target</button> A quantized derivative, overlay or lower-precision target computation in prefill, verification or decode. Calibration and bit width confer no exemption.</div>
+          <div><button type="button" class="fid-badge" data-explain="kv" aria-haspopup="dialog">Reduced KV</button> Any reduced target cache, including FP8, INT8, BF12, NVFP4 or INT4. BF16, FP16 and reversible packing qualify as full precision.</div>
+          <div><button type="button" class="fid-badge" data-explain="unknown" aria-haspopup="dialog">Unknown</button> A required fact is unresolved. Known reductions still appear.</div>
         </div>
+        <p>Filters overlap. Exact packing and drafts verified by the target do not count as reductions. See the <a href="https://github.com/Enntity/sparkmodelbench#serving-precision">rules and examples</a>.</p>
       </div>
 
       <div class="modal-section" id="modalSubmitSection">
         <h3>Submit a Run via Pull Request</h3>
-        <p>Add an unedited <code>result.json</code> (plus optional <code>concurrency.json</code>) and <code>entry.json</code> under <code>leaderboard/runs/&lt;slug&gt;/</code>, validate locally, and open a PR:</p>
+        <p>Add an unedited <code>result.json</code> (plus optional <code>concurrency.json</code>) and <code>entry.json</code> with the target and KV precision under <code>leaderboard/runs/&lt;slug&gt;/</code>, validate locally, and open a PR:</p>
         <div class="code-box" style="margin-top:10px">
           <div class="code-box-head">QUICKSTART</div>
 <pre><code>git clone --recurse-submodules https://github.com/Enntity/sparkmodelbench
@@ -196,6 +202,16 @@ python3 leaderboard/build.py --check</code></pre>
 
   <div id="tooltip" class="svg-tooltip" hidden></div>
 
-  <script src="app.js"></script>
+  <dialog id="tagDialog" aria-labelledby="tagTitle" aria-describedby="tagRun">
+    <div class="drawer-header">
+      <div>
+        <h2 id="tagTitle" class="drawer-title"></h2>
+        <div id="tagRun" class="drawer-sub"></div>
+      </div>
+      <button type="button" class="icon-btn" id="tagClose" aria-label="Close explanation" autofocus>✕</button>
+    </div>
+    <div id="tagBody"></div>
+  </dialog>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

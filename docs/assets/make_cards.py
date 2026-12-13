@@ -62,7 +62,7 @@ def find_chrome():
 
 def load_summary():
     data = json.loads(DATA_PATH.read_text())
-    runs = data["runs"]
+    runs = [r for r in data["runs"] if r["is_current_best"]]
     by_family = {}
     for r in runs:
         by_family.setdefault(r["model_family"], []).append(r)
@@ -107,7 +107,7 @@ def build_rows_html(leaders, compact=False):
         )
         tp_cls = "tp1" if item["is_tp1"] else "tp2"
         engine_label = item["engine"].replace(" (8x262k)", "").replace(" (27b-max)", "").replace(" (Spark)", "")
-        cnt = f'{item["count"]} engine' if item["count"] == 1 else f'{item["count"]} engines'
+        cnt = f'{item["count"]} run' if item["count"] == 1 else f'{item["count"]} runs'
         rows.append(
             f'<div class="lb-row">'
             f'  <div class="lb-left">'
@@ -192,9 +192,9 @@ def render_html(variant, summary, logo_data_uri):
         else ""
     )
     foot_copy = (
-        f'{hidden_note}Per-model normalized serving · absolute quality &amp; ΔNLL'
+        f'{hidden_note}Per-model normalized serving · quality &amp; excess NLL'
         if is_banner
-        else f'{hidden_note}Normalized serving · absolute quality &amp; ΔNLL'
+        else f'{hidden_note}Normalized serving · quality &amp; excess NLL'
     )
 
     return f"""<!DOCTYPE html>
@@ -459,7 +459,7 @@ def render_html(variant, summary, logo_data_uri):
   .p-chip strong {{ color: #f8fafc; font-weight: 700; }}
   .p-dot {{ width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }}
 
-  /* Fidelity pills row */
+  /* Precision tags */
   .badge-row {{
     display: flex;
     align-items: center;
@@ -477,21 +477,9 @@ def render_html(variant, summary, logo_data_uri):
     text-transform: uppercase;
     padding: 4px 10px;
     border-radius: 999px;
-  }}
-  .fid-lossless {{
-    background: rgba(16, 185, 129, 0.16);
-    color: #34d399;
-    border: 1px solid rgba(16, 185, 129, 0.45);
-  }}
-  .fid-calibrated {{
     background: rgba(0, 229, 255, 0.13);
     color: #00e5ff;
     border: 1px solid rgba(0, 229, 255, 0.42);
-  }}
-  .fid-lossy {{
-    background: rgba(251, 113, 133, 0.15);
-    color: #fb7185;
-    border: 1px solid rgba(251, 113, 133, 0.45);
   }}
   .fid-note {{
     font-family: "JetBrains Mono", monospace;
@@ -742,33 +730,32 @@ def render_html(variant, summary, logo_data_uri):
           <div class="title-wrap">
             <h1><span class="t-spark">Spark</span><span class="t-rest">ModelBench</span></h1>
             <p class="subtitle">
-              Reproducible <strong>quality, long-context recall, fidelity &amp; serving</strong> rankings for inference engines on NVIDIA DGX Spark.
+              Reproducible <strong>quality, long-context recall, prompt NLL &amp; serving</strong> rankings for inference engines on NVIDIA DGX Spark.
             </p>
           </div>
 
           <div class="pillars-block">
             <div class="pillars-head">
               <span class="pillars-head-l">SparkIndex 6-Pillar Breakdown</span>
-              <span class="pillars-head-r"><em>45%</em> Quality &amp; Fidelity · <b>55%</b> Serving</span>
+              <span class="pillars-head-r"><em>45%</em> Quality &amp; NLL · <b>55%</b> Serving</span>
             </div>
             <div class="prop-bar">{prop_segs}</div>
             <div class="pillar-chips">{pillar_chips}</div>
           </div>
 
           <div class="badge-row">
-            <span class="fid-badge fid-lossless">◆ Lossless</span>
-            <span class="fid-badge fid-calibrated">◈ Calibrated</span>
-            <span class="fid-badge fid-lossy">⚠ Lossy</span>
+            <span class="fid-badge">Target precision</span>
+            <span class="fid-badge">KV precision</span>
             <span class="fid-note">· Unedited JSON receipts</span>
           </div>
         </div>
 
         <div class="hud-panel">
           <div class="hud-head">
-            <span class="hud-title"><span class="live-dot"></span>LIVE LEADERBOARD</span>
+            <span class="hud-title"><span class="live-dot"></span>MODEL LEADERS</span>
             <div class="hud-pills">
               <span class="stat-pill">{summary["model_count"]} MODELS</span>
-              <span class="stat-pill">{summary["run_count"]} VERIFIED RUNS</span>
+              <span class="stat-pill">{summary["run_count"]} TOTAL RUNS</span>
             </div>
           </div>
           <div class="lb-list">

@@ -299,7 +299,7 @@ class ProtocolTest(unittest.TestCase):
                            suite="abc", comparison_id="one", portable=False, errors={},
                            lanes={"needles": summary, "fidelity": {"supported": False, "reason": "HTTP 404"}}))
         self.assertIn("## Enntity · long-context 2-hop needles", card)
-        self.assertIn("## Enntity · distribution fidelity", card)
+        self.assertIn("## Enntity · prompt NLL", card)
         self.assertIn("Unsupported: HTTP 404", card)
 
     def test_sparkindex_fairness_invariants(self):
@@ -329,14 +329,14 @@ class ProtocolTest(unittest.TestCase):
             return m
 
         # 1. Heavy dense model: engine beating 8K/32K cold prefill with 3.4x replay cache gets fair cold + partial replay
-        r_a = {"fidelity": "calibrated", "metrics": _base_metrics()}
-        r_b = {"fidelity": "calibrated", "metrics": _base_metrics(prefill={
+        r_a = {"metrics": _base_metrics()}
+        r_b = {"metrics": _base_metrics(prefill={
             "8192": {"cold_tokens_s": 2000.0, "cold_ttft_s": 4.1, "replay_ttft_s": 4.1},
             "32768": {"cold_tokens_s": 1714.0, "cold_ttft_s": 19.1, "replay_ttft_s": 5.69},
             "65536": {"cold_tokens_s": 1389.0, "cold_ttft_s": 47.2, "replay_ttft_s": 14.0},
             "131072": {"cold_tokens_s": 1006.0, "cold_ttft_s": 130.0, "replay_ttft_s": 40.0},
         })}
-        r_c = {"fidelity": "calibrated", "metrics": _base_metrics(prefill={
+        r_c = {"metrics": _base_metrics(prefill={
             "8192": {"cold_tokens_s": 1750.0, "cold_ttft_s": 4.7, "replay_ttft_s": 0.15},
             "32768": {"cold_tokens_s": 1600.0, "cold_ttft_s": 20.5, "replay_ttft_s": 0.15},
             "65536": {"cold_tokens_s": 1400.0, "cold_ttft_s": 46.8, "replay_ttft_s": 0.2},
@@ -354,13 +354,13 @@ class ProtocolTest(unittest.TestCase):
         self.assertGreater(sa["subscores"]["cold_prefill"], sc["subscores"]["cold_prefill"])
 
         # 2. Always-thinking C4 family: slower parser-less engine must not outscore faster compliant engines
-        think_fast = {"fidelity": "lossless", "metrics": _base_metrics(
+        think_fast = {"metrics": _base_metrics(
             c4={"median_wall_s": 22.8, "max_gap_s": None, "all_complete": False,
                 "token_completion_rate": 1.0, "visible_completion_rate": 0.0})}
-        think_mid = {"fidelity": "calibrated", "metrics": _base_metrics(
+        think_mid = {"metrics": _base_metrics(
             c4={"median_wall_s": 25.0, "max_gap_s": None, "all_complete": False,
                 "token_completion_rate": 1.0, "visible_completion_rate": 0.0})}
-        think_leak = {"fidelity": "lossy", "metrics": _base_metrics(
+        think_leak = {"metrics": _base_metrics(
             c4={"median_wall_s": 39.5, "max_gap_s": 0.6, "all_complete": True,
                 "token_completion_rate": 1.0, "visible_completion_rate": 1.0})}
         t_anc = lb.compute_family_anchors([think_fast, think_mid, think_leak])
@@ -369,6 +369,135 @@ class ProtocolTest(unittest.TestCase):
         s_leak = lb.compute_composite(think_leak["metrics"], fid_anc, t_anc)
         self.assertEqual(s_fast["pillars"]["c4"], 20.0)
         self.assertGreater(s_fast["pillars"]["c4"], s_leak["pillars"]["c4"])
+
+
+class PrecisionPolicyTest(unittest.TestCase):
+    def test_precision_contradictions_need_evidence(self):
+        from leaderboard import policy
+        entry = {"precision": {"target": "native", "kv": "bf16"}}
+        for dtype in ("fp8_g128", "FP8 target KV, BF16 MTP head KV", "int4/fp8", "q8_0"):
+            with self.assertRaises(ValueError):
+                policy.check_precision_evidence(entry, {"kv_cache_dtype": dtype})
+        policy.check_precision_evidence(entry, {"kv_cache_dtype": "bf16 (FP8 prefill shadow)"})
+        entry.update(precision_note="Corrected from tagged source", precision_source="https://github.com/kindlingai/gr8")
+        policy.check_precision_evidence(entry, {"kv_cache_dtype": "int4/fp8"})
+        with self.assertRaises(ValueError):
+            policy.check_precision_evidence(dict(entry, precision_source="see notes"), {"kv_cache_dtype": "fp8"})
+
+    def test_all_precision_combinations(self):
+        from leaderboard import policy
+        for kv in ('fp8', 'int4', 'nvfp4', 'bf12', 'int8', 'other-reduced'):
+            self.assertEqual(policy.precision_tags(dict(target='native', kv=kv)), ['kv'])
+            self.assertEqual(policy.precision_tags(dict(target='reduced', kv=kv)), ['target', 'kv'])
+        for kv in ('bf16', 'fp16', 'exact'):
+            self.assertEqual(policy.precision_tags(dict(target='native', kv=kv)), ['native'])
+            self.assertEqual(policy.precision_tags(dict(target='reduced', kv=kv)), ['target'])
+        self.assertEqual(policy.precision_tags(dict(target='native', kv='unknown')), ['unknown'])
+        self.assertEqual(policy.precision_tags(dict(target='reduced', kv='unknown')), ['target','unknown'])
+        self.assertEqual(policy.precision_tags(dict(target='unknown', kv='fp8')), ['kv','unknown'])
+        for x in ({}, {'kv':'auto','target':'native'}, {'kv':'fp8','target':'calibrated'}, None):
+            with self.assertRaises(ValueError):
+                policy.precision_tags(x)
+
+    def test_issue_88_and_controls(self):
+        from leaderboard import build as lb
+        for slug, expected in {
+            'glm-plusten-v1521-zgx': ['target','kv'],
+            'glm-nvidia-fp4local-eugr-vllm-b12x': ['target','kv'],
+            'glm-sparkglm-v037': ['target','kv'],
+            'glm-sparkglm-v040-dspine2': ['target','kv'],
+            'ernie55-spark-ernie55-v045': ['kv'],
+            'ernie55-flash-plusten-v1419-zgx': ['kv'],
+            'qwen38-flash-next-sparkqwen-v092': ['target'],
+            'qwen4-35b-a3b-sparkqwen-spark-093': ['target'],
+            'qwen4-35b-a3b-sparkqwen-strict-093': ['native'],
+            'qwen4-35b-a3b-vade-v0210': ['native'],
+            'qwen38-flash-next-kindlingai-gr8-v120': ['target'],
+            'qwen38-flash-next-kindlingai-gr8-v180-bit300': ['target'],
+            'qwen38-flash-next-kindlingai-tessera-v0610-bit300': ['target','kv'],
+            'qwen4-35b-a3b-kindling-tessera-v060': ['target','kv'],
+            'qwen4-35b-a3b-kindling-tessera': ['target','kv'],
+            'glm-kindlingai-gr8-v120': ['target','kv'],
+        }.items():
+            with self.subTest(slug=slug):
+                r, errors = lb.load_and_validate_run(lb.RUNS_DIR / slug)
+                self.assertEqual(errors, [])
+                self.assertEqual(r['precision_tags'], expected)
+
+    def test_receipt_links(self):
+        from leaderboard import build as lb
+        # The protocol also has a c4 object. A click must land on the measured round.
+        path = lb.RUNS_DIR / 'glm-kindlingai-gr8-v120'
+        run, errors = lb.load_and_validate_run(path)
+        self.assertEqual(errors, [])
+        entry = (path / 'entry.json').read_text().splitlines()
+        result = (path / 'result.json').read_text().splitlines()
+        lines = run['receipt_lines']
+        self.assertIn('"precision":', entry[lines['precision'] - 1])
+        self.assertIn('"appliance":', result[lines['appliance'] - 1])
+        for key in ('decode', 'quality', 'c4', 'needles', 'prefill', 'fidelity'):
+            self.assertGreater(lines[key], lines['lanes'])
+            self.assertIn(f'"{key}":', result[lines[key] - 1])
+        self.assertEqual(lb.receipt_lines('{}', '{"lanes": {}}'), {})
+
+    def test_nll_scales(self):
+        from leaderboard.build import _nll_bucket_score as points
+        self.assertEqual(points(0.95, 1), 4)
+        self.assertAlmostEqual(points(1.015, 1), 4)
+        self.assertAlmostEqual(points(1.075, 1), 2)
+        self.assertAlmostEqual(points(1.135, 1), 0)
+        self.assertEqual(points(1.14, 1), 0)
+        self.assertEqual(points(1, 1, non_finite=1, scored_tokens=3), 3)
+        self.assertEqual(points(1, None), 1.8)
+        self.assertEqual(points(None, 1), 1.8)
+
+    def test_precision_independence(self):
+        from leaderboard import build as lb
+        rows = [lb.load_and_validate_run(p)[0] for p in lb.RUNS_DIR.iterdir() if p.is_dir()]
+        refs = lb.policy.references(rows)
+        family = [r for r in rows if r['model_family'] == 'Inkling-2-Mini']
+        before = lb.compute_family_anchors(family)
+        self.assertTrue(before['c4_always_thinking'])
+        for r in rows:
+            r['precision'] = dict(target='reduced', kv='fp8')
+            r['precision_tags'] = ['target', 'kv']
+            r['engine_vendor'] = 'Different'
+            r['provenance'] = 'community'
+        self.assertEqual(lb.policy.references(rows), refs)
+        self.assertEqual(lb.compute_family_anchors(family), before)
+
+    def test_nll_evidence(self):
+        from leaderboard import build as lb
+        p = lb.RUNS_DIR / 'glm-kindlingai-gr8-v120'
+        lane = json.loads((p/'result.json').read_text())['lanes']['fidelity']
+        for key, value in [('skip_tokens',0), ('corpus_sha256','wrong')]:
+            with self.assertRaises(ValueError):
+                lb.policy.validate_nll({**lane, key:value}, p/'absent')
+        for key, value in [('chunks',45),('scored_tokens',0),('mean_nll',float('nan')),('mean_nll',-1)]:
+            with self.assertRaises(ValueError):
+                lb.policy.validate_nll({**lane, 'short':{**lane['short'],key:value}}, p/'absent')
+        with self.assertRaises(ValueError):
+            lb.policy.validate_nll(lane, lb.RUNS_DIR/'glm-plusten-v1521-zgx'/'fidelity.json')
+
+    def test_quality_evidence(self):
+        from leaderboard import build as lb
+        p = lb.RUNS_DIR / 'glm-kindlingai-gr8-v120'
+        r, errors = lb.load_and_validate_run(p)
+        self.assertEqual(errors, [])
+        q = r['metrics']['quality']
+        self.assertEqual((q['raw_passed'],q['passed'],q['total']), (0,9,12))
+        self.assertEqual({x['task'] for x in q['tasks'] if not x['passed']},
+                         {'go-worker-pool','node-idempotency','statement-redact'})
+        result = json.loads((p/'result.json').read_text())
+        review = json.loads((p/'quality_review.json').read_text())
+        for change in [dict(observed_model='other'),dict(tasks={}),dict(reason='manual')]:
+            with self.assertRaises(ValueError):
+                lb.policy.reviewed_quality({**review, **change}, result, 'disclosed')
+        with self.assertRaises(ValueError):
+            lb.policy.reviewed_quality(review,result,'')
+        review['tasks']['python-expiry']['checks'] = {}
+        with self.assertRaises(ValueError):
+            lb.policy.reviewed_quality(review,result,'disclosed')
 
 
 if __name__ == "__main__":

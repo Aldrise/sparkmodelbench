@@ -2,18 +2,29 @@
 (() => {
   const PILLARS = [
     { key: "quality", label: "Quality & Gates", short: "Qual", max: 25, color: "#34d399" },
-    { key: "fidelity", label: "Recall & Fidelity", short: "Fid", max: 20, color: "#2dd4bf" },
+    { key: "fidelity", label: "Recall & NLL", short: "NLL", max: 20, color: "#2dd4bf" },
     { key: "c4", label: "Staggered C4", short: "C4", max: 20, color: "#00e5ff" },
     { key: "prefill", label: "Prefill & Replay", short: "Prefill", max: 15, color: "#a78bfa" },
     { key: "decode", label: "Decode", short: "Decode", max: 12, color: "#ff9f1c" },
     { key: "concurrency", label: "Concurrency", short: "Conc", max: 8, color: "#f472b6" },
   ];
 
-  const FIDELITY_META = {
-    lossless: { cls: "fid-lossless", icon: "◆", label: "Lossless" },
-    calibrated: { cls: "fid-calibrated", icon: "◈", label: "Calibrated" },
-    lossy: { cls: "fid-lossy", icon: "⚠", label: "Lossy" },
-  };
+  function precisionLabel(run) {
+    const tags = run.precision_tags;
+    if (tags.includes("native")) return "Native";
+    const parts = [];
+    if (tags.includes("target")) parts.push("target");
+    if (tags.includes("kv")) parts.push("KV");
+    const label = parts.length ? "Reduced " + parts.join(" + ") : "";
+    const unknown = [];
+    if (run.precision.target === "unknown") unknown.push("Target");
+    if (run.precision.kv === "unknown") unknown.push("KV");
+    return [label, unknown.length ? unknown.join(" + ") + " unknown" : ""].filter(Boolean).join(" · ");
+  }
+
+  function hasReduction(run) {
+    return run.precision_tags.includes("target") || run.precision_tags.includes("kv");
+  }
 
   const TIER_DESCRIPTIONS = {
     "tp2-256gb": "2× NVIDIA DGX Spark · Dual-Rail ConnectX-7 RoCE v2 · Requires TP=2",
@@ -21,7 +32,7 @@
   };
 
   const BASE_TITLE = "SparkModelBench · Enntity Labs Inference Leaderboard";
-  const VALID_FIDELITIES = new Set(["all", "lossless", "calibrated", "lossy"]);
+  const VALID_FIDELITIES = new Set(["all", "native", "target", "kv", "unknown", "lossy"]);
   const VALID_CHART_MODES = new Set(["composite", "decode", "prefill", "concurrency", "c4"]);
   const VALID_SORT_KEYS = new Set([
     "composite",
@@ -160,7 +171,7 @@
     const params = new URLSearchParams();
     if (tier && tier !== "all") params.set("tier", tier);
     if (model && model !== "all") params.set("model", model);
-    if (fidelity && fidelity !== "all") params.set("fidelity", fidelity);
+    if (fidelity && fidelity !== "all") params.set("precision", fidelity);
     if (search && search.trim()) params.set("q", search.trim());
     if (sortKey && sortKey !== "composite") {
       params.set("sort", sortKey);
@@ -244,7 +255,8 @@
       state.search = rawQuery.trim();
     }
 
-    const rawFid = (params.get("fidelity") || "").trim().toLowerCase();
+    const rawFid = (params.get("precision") || params.get("fidelity") || "").trim().toLowerCase();
+    if (rawFid === "lossless") state.fidelity = "native";
     if (VALID_FIDELITIES.has(rawFid)) {
       state.fidelity = rawFid;
     }
@@ -407,11 +419,115 @@
       .replace(/"/g, "&quot;");
   }
 
-  function fidelityBadge(run, showDetail = false) {
-    const f = FIDELITY_META[run.fidelity] || FIDELITY_META.calibrated;
-    const tip = run.fidelity_label || run.precision_short || f.label;
-    const text = showDetail && run.fidelity_label ? `${f.icon} ${f.label} · ${run.fidelity_label}` : `${f.icon} ${f.label}`;
-    return `<span class="fid-badge ${f.cls}" title="${esc(tip)}">${esc(text)}</span>`;
+  const repo = "https://github.com/Enntity/sparkmodelbench";
+  function receiptUrl(run, file, section) {
+    const line = run.receipt_lines[section];
+    return `${repo}/blob/main/leaderboard/runs/${encodeURIComponent(run.id)}/${file}${line ? "#L" + line : ""}`;
+  }
+
+  function pill(run, kind, label, classes, tip = "", context = "") {
+    const id = run ? ` data-run-id="${esc(run.id)}"` : "";
+    const title = tip ? ` title="${esc(tip)}"` : "";
+    const name = `Explain ${label}${context ? " · " + context : ""}${run ? " for " + run.engine_display : ""}`;
+    return `<button type="button" class="${classes}" data-explain="${kind}"${id}${title}
+      data-context="${esc(context)}" aria-haspopup="dialog" aria-label="${esc(name)}">${esc(label)}</button>`;
+  }
+
+  function precisionBadge(run, showDetail = false) {
+    const label = precisionLabel(run);
+    return pill(run, "precision", showDetail ? label + " · " + run.precision_detail : label, "fid-badge", run.precision_detail);
+  }
+
+  const precisionHelp = {
+    native: "The model uses the precision its creator shipped, and keeps its working memory at full precision. This earns no bonus and does not guarantee correct answers.",
+    target: "The target is the model that chooses the final words. It uses fewer digits for some numbers or calculations than the original release. This includes changes made before the model was loaded.",
+    kv: "KV is the model’s working memory of earlier text. This setup stores some of it with fewer digits. An FP8 cache alone qualifies.",
+    unknown: "The records leave part of the setup unclear. This carries no penalty. Any confirmed reduction still appears.",
+  };
+  const tagHelp = {
+    quality: ["Task checks", "The tests check the work the model produced, such as whether its code passes tests. More passes are better. Together they count for up to 20 points.", "quality"],
+    gates: ["Completion checks", "These checks ask whether the model finished the required output in the speed tests. They count for up to 5 points. Passing them alone says little about the correctness of an answer.", "decode"],
+    cold: ["Cold start", "The server reported zero reused input tokens. It read the prompt from scratch, which makes the timing easier to compare.", "prefill"],
+    unverified: ["Unverified cold start", "We could not confirm zero reuse of earlier work. The timing may include a head start.", "prefill"],
+    needles: ["Finding facts in long text", "The model must follow two clues to return the right eight-digit number. More correct answers and testing more text lengths earn up to 12 points.", "needles"],
+    nll: ["Prompt NLL", "NLL measures how surprising a fixed text was to the model. A minus sign means the model predicted that text better than the reference. The table shows the largest difference, keeping its sign. Scores fall only for increases above 0.015 or invalid values.", "fidelity"],
+    score: ["SparkIndex", "Higher is better. Tasks, completion, recall and prompt scores contribute up to 45 points. Speed and responsiveness contribute up to 55. Compare runs of the same model on similar hardware.", "lanes"],
+    history: ["Version history", "The default board shows the highest scoring run for each package in this group. History keeps the other measurements available. The label carries no penalty.", "lanes"],
+    variant: ["Model variant", "This is the specific version of the model tested in this group. The name carries no score adjustment.", "appliance"],
+    vendor: ["Engine publisher", "Enntity makes this engine and maintains the leaderboard. The same scoring and precision rules apply to every publisher.", "appliance"],
+    c4: ["Four overlapping requests", "Four long requests start one second apart. We measure how quickly the server handles them and whether it keeps answering as more work arrives. Partial means the round missed a completion check.", "c4"],
+    hardware: ["Hardware group", "TP tells you how many processors share the model. TP=1 uses one processor. TP=2 uses two. Compare results within the same group for a similar hardware budget."],
+    memory: ["Memory estimate", "This is the estimated memory range for the setup, in gigabytes. It helps you judge what may fit on your hardware. It does not affect the score."],
+    tasks: ["Task quality and completion", "Up to 20 points come from passing the task checks and 5 from completing the requested outputs in the speed tests."],
+    recall: ["Recall and prompt NLL", "Finding facts in long text earns up to 12 points. Predicting the words of a fixed text earns up to 4 points each for short and long inputs."],
+    prefill: ["Reading and reusing text", "We time how quickly the server reads a new prompt and how much faster it starts answering when the same text is sent again."],
+    decode: ["Writing speed", "This measures how quickly the model writes code, prose and structured text for one user. Higher is faster."],
+    concurrency: ["Serving several people", "This measures how much text the server can produce in total for four or eight requests at once. Higher is faster."],
+  };
+
+  function showExplanation(button) {
+    const {explain: kind, runId, context} = button.dataset;
+    const run = runId && state.data.runs.find(r => r.id === runId);
+    const label = button.textContent.trim();
+    const isPrecision = kind === "precision" || Object.hasOwn(precisionHelp, kind);
+    const [title, description, section] = tagHelp[kind] || [];
+    const facts = [], links = [];
+    const link = (url, name) => links.push(`<a href="${esc(url)}" rel="noopener" target="_blank">${esc(name)} ↗</a>`);
+    const body = [];
+    if (isPrecision) {
+      const tags = run ? run.precision_tags : [kind];
+      for (const tag of tags) body.push(precisionHelp[tag]);
+      if (tags.includes("target") || tags.includes("kv")) {
+        body.push("This is called lossy because some numeric detail can be lost. It can save memory or time and may change an answer. The tag itself costs no points.");
+      }
+    } else {
+      body.push(description);
+    }
+    if (run) {
+      const {quality: q, needles: n, fidelity: f} = run.metrics;
+      const sub = run.composite.subscores;
+      if (isPrecision) {
+        facts.push(run.precision_detail, run.precision_note);
+        const recall = n?.total ? `${n.passed}/${n.total} recall checks` : "Recall unmeasured";
+        const coverage = !f?.supported ? "No prompt NLL" : f.long_32k_status === "verified" ? "Short and 32K NLL" : "Short NLL only";
+        facts.push(`${q.passed}/${q.total} tasks${q.has_footnote ? " (reviewed)" : ""} · ${recall} · ${coverage}`);
+        link(receiptUrl(run, "entry.json", "precision"), "Tag evidence");
+        if (run.precision_source?.startsWith("https://")) link(run.precision_source, "Supporting source");
+        else if (run.source_url?.startsWith("https://")) link(run.source_url, "Run source");
+      } else {
+        facts.push([context, label].filter(Boolean).join(" · "));
+      }
+      if (kind === "nll") {
+        for (const [name, key, points] of [["Short", "short", sub.fidelity_short], ["32K", "long_32k", sub.fidelity_32k]]) {
+          const delta = f?.[key + "_delta_nll"];
+          const value = delta == null ? (f?.[key + "_nll"] == null ? "unmeasured" : "no reference")
+            : `${fmt(f[key + "_nll"], 4)} vs ${referenceInfo(run, key)} · Δ ${fmtSigned(delta, 4)}`;
+          facts.push(`${name} · ${value} · ${nllPoints(run, key, points)}`);
+        }
+        if (f?.long_32k_delta_nll == null || f?.short_delta_nll == null) body.push("A missing comparison gets a fixed allowance of 1.8 out of 4. That tells us nothing about quality on that text.");
+        link(repo + "/blob/main/leaderboard/nll_references.json", "Reference values");
+      }
+      if (kind === "score") facts.push(PILLARS.map(p => `${p.label} ${fmt(run.composite.pillars[p.key], 1)}/${p.max}`).join(" · "));
+      if (kind === "quality" && q.has_footnote) facts.push(run.quality_note);
+      if ((isPrecision || kind === "quality") && q.has_footnote) link(receiptUrl(run, "quality_review.json"), "Reviewed checks");
+      link(receiptUrl(run, "result.json", isPrecision ? "appliance" : section), "Run receipt");
+      if (kind === "history") {
+        for (const other of packageHistoryFor(run)) {
+          if (other.id !== run.id) link("?run=" + encodeURIComponent(other.id), `${other.engine_display} · ${other.date}`);
+        }
+      }
+    }
+    if (isPrecision) link(repo + "#serving-precision", "Precision rules");
+    else if (["quality", "gates", "needles", "nll", "tasks", "recall"].includes(kind)) link(repo + "#reading-quality-and-prompt-nll", "Scoring rules");
+    else if (!run || kind === "score") link(repo + "#what-runs", "Benchmark tests");
+
+    $("tagTitle").textContent = isPrecision ? (run ? precisionLabel(run) : label) : title;
+    $("tagRun").textContent = run ? `${run.engine_display} · ${run.model_display} · ${run.date}` : "SparkModelBench";
+    $("tagBody").innerHTML = body.map(t => `<p>${esc(t)}</p>`).join("") +
+      (facts.length ? `<div class="tag-facts">${facts.filter(Boolean).map(t => `<p>${esc(t)}</p>`).join("")}</div>` : "") +
+      `<div class="tag-links">${links.join("")}</div>`;
+    $("tagDialog").showModal();
+    $("tagDialog").scrollTop = 0;
   }
 
   function assignColors(runs) {
@@ -454,8 +570,8 @@
       case "fidelity_nll": {
         const f = m.fidelity;
         if (!f || !f.supported) return null;
-        const ds = f.short_delta_nll != null ? Math.abs(f.short_delta_nll) : null;
-        const dl = f.long_32k_delta_nll != null ? Math.abs(f.long_32k_delta_nll) : null;
+        const ds = f.short_delta_nll != null ? f.short_delta_nll : null;
+        const dl = f.long_32k_delta_nll != null ? f.long_32k_delta_nll : null;
         if (ds != null && dl != null) return Math.max(ds, dl);
         return dl ?? ds;
       }
@@ -496,7 +612,8 @@
     return visibleBaseRuns().filter((r) => {
       if (state.tier !== "all" && r.tp_tier !== state.tier) return false;
       if (state.model !== "all" && r.model_family !== state.model) return false;
-      if (state.fidelity !== "all" && r.fidelity !== state.fidelity) return false;
+      if (state.fidelity === "lossy" && !hasReduction(r)) return false;
+      if (!["all", "lossy"].includes(state.fidelity) && !r.precision_tags.includes(state.fidelity)) return false;
       if (q) {
         const hay = [
           r.model_family,
@@ -504,8 +621,10 @@
           r.engine_display,
           r.engine_vendor,
           r.precision_short,
-          r.fidelity,
-          r.fidelity_label,
+          precisionLabel(r),
+          r.precision_detail,
+          r.precision.kv,
+          hasReduction(r) ? "lossy" : "",
           r.hardware_short,
           r.memory_range,
           r.appliance?.drafter || "",
@@ -677,8 +796,8 @@
         const qLabel = `${q.passed}/${q.total}${q.has_footnote ? "*" : ""}`;
 
         const gatesOk = m.gates_passed === m.gates_total;
-        const gateHtml = `<span class="badge ${gatesOk ? "badge-neutral" : "badge-partial"}" title="RigMark decode completion gates">${m.gates_passed}/${m.gates_total} gates</span>`;
-        const coldHtml = m.cold_cache_verified ? `<span class="badge-verified-sm" title="Zero cached tokens verified on all cold prefill passes">Cold ✓</span>` : "";
+        const gateHtml = pill(r, "gates", `${m.gates_passed}/${m.gates_total} gates`, `badge ${gatesOk ? "badge-neutral" : "badge-partial"}`);
+        const coldHtml = m.cold_cache_verified ? pill(r, "cold", "Cold ✓", "badge-verified-sm") : "";
 
         const score = r.composite.total;
         const sub = r.composite.subscores || {};
@@ -698,36 +817,25 @@
         if (ndl && ndl.total) {
           const ndlCls = ndl.passed === ndl.total ? "badge-pass" : ndl.passed / ndl.total >= 0.85 ? "badge-partial" : "badge-fail";
           const skipTag = ndl.depths_run < ndl.depths_total ? `<div class="metric-sub">${ndl.depths_run}/${ndl.depths_total} depths</div>` : `<div class="metric-sub">16K–128K</div>`;
-          ndlHtml = `<span class="badge ${ndlCls}" title="2-hop long-context needle retrieval">${ndl.passed}/${ndl.total}</span>${skipTag}`;
+          ndlHtml = pill(r, "needles", `${ndl.passed}/${ndl.total}`, `badge ${ndlCls}`) + skipTag;
         }
 
         const fid = m.fidelity;
-        let fidHtml = `<span class="metric-main">—</span>`;
-        if (fid) {
-          if (fid.supported) {
-            const has32 = fid.long_32k_status === "verified";
-            const dShort = fid.short_delta_nll;
-            const dLong = fid.long_32k_delta_nll;
-            const mainDelta = has32
-              ? (Math.abs(dLong ?? 0) >= Math.abs(dShort ?? 0) ? dLong : dShort)
-              : dShort;
-            const absDelta = mainDelta != null ? Math.abs(mainDelta) : null;
-            const dCls = absDelta != null && absDelta <= 0.015 ? "badge-pass" : absDelta != null && absDelta <= 0.05 ? "badge-partial" : "badge-fail";
-            const dLbl = mainDelta != null ? (absDelta < 0.0005 ? "ref" : fmtSigned(mainDelta, 3)) : fmt(fid.short_nll, 3);
-            const subLbl = has32 ? `32K ✓` : fid.long_32k_status === "capped" ? `short only` : `short`;
-            const tip = `Short NLL ${fmt(fid.short_nll, 4)} (Δ ${fmtSigned(dShort, 4)})${has32 ? ` · 32K NLL ${fmt(fid.long_32k_nll, 4)} (Δ ${fmtSigned(dLong, 4)})` : ` · 32K ${fid.long_32k_status}`}`;
-            fidHtml = `<span class="badge ${dCls}" title="${esc(tip)}">${esc(dLbl)}</span><div class="metric-sub">${esc(subLbl)}</div>`;
-          } else {
-            fidHtml = `<span class="badge badge-neutral" title="${esc(fid.reason || "Prompt logprobs unsupported")}">unver</span><div class="metric-sub">no logprob</div>`;
-          }
+        let fidHtml = pill(r, "nll", "No NLL", "badge badge-neutral");
+        if (fid?.supported) {
+          const delta = getSortValue(r, "fidelity_nll");
+          const sign = delta == null ? "No ref" : fmtSigned(delta, 4);
+          const tip = `Short NLL ${fmt(fid.short_nll, 4)} (Δ ${fmtSigned(fid.short_delta_nll, 4)}) · 32K ${fid.long_32k_status === "verified" ? fmt(fid.long_32k_nll, 4) + " (Δ " + fmtSigned(fid.long_32k_delta_nll, 4) + ")" : fid.long_32k_status}. Largest signed Δ shown.`;
+          const coverage = fid.long_32k_status === "verified" ? "short + 32K" : "short only";
+          fidHtml = pill(r, "nll", sign, "badge badge-neutral", tip) + `<div class="metric-sub">${coverage}</div>`;
         }
 
-        const variantTag = r.model_display !== modelFamily ? `<span class="badge badge-neutral">${esc(r.model_display)}</span>` : "";
+        const variantTag = r.model_display !== modelFamily ? pill(r, "variant", r.model_display, "badge badge-neutral") : "";
         const isArchived = r.is_current_best === false;
         const histTag = isArchived
-          ? `<span class="badge badge-archived" title="Historical measurement; click to compare versions">historical</span>`
+          ? pill(r, "history", "historical", "badge badge-archived")
           : r.history_count > 0
-            ? `<span class="badge badge-history" title="Click row to compare ${r.history_count + 1} recorded versions for this package">+${r.history_count} prev</span>`
+            ? pill(r, "history", `+${r.history_count} prev`, "badge badge-history")
             : "";
 
         const bar = (val, max) =>
@@ -743,8 +851,8 @@
                 <span class="dot-color" style="background:${c}"></span>
                 <span class="engine-name">${esc(r.engine_display)}</span>
                 ${variantTag}
-                ${fidelityBadge(r)}
-                ${r.engine_vendor === "Enntity" ? `<span class="badge badge-enntity">Enntity</span>` : ""}
+                ${precisionBadge(r)}
+                ${r.engine_vendor === "Enntity" ? pill(r, "vendor", "Enntity", "badge badge-enntity") : ""}
               </div>
               <div class="model-sub">
                 <span>${esc(r.precision_short)}</span>
@@ -757,12 +865,12 @@
           </td>
           <td class="num">
             <div class="metric-cell">
-              <span class="score-pill ${showBest && score === maxScore ? "top-score" : ""}">${fmt(score, 1)}</span>
+              ${pill(r, "score", fmt(score, 1), `score-pill ${showBest && score === maxScore ? "top-score" : ""}`)}
               ${renderPillarStack(r.composite.pillars)}
             </div>
           </td>
           <td class="num">
-            <span class="badge ${qCls}">${qLabel}</span>
+            ${pill(r, "quality", qLabel, `badge ${qCls}`)}
             ${q.total_wall_s ? `<div class="metric-sub">${fmt(q.total_wall_s, 1)}s</div>` : ""}
           </td>
           <td class="num">${ndlHtml}</td>
@@ -837,8 +945,8 @@
       <div class="model-card-header">
         <div class="model-card-title-wrap">
           <h3 class="model-card-title">${esc(modelFamily)}</h3>
-          ${memRange ? `<span class="mem-pill">${esc(memRange)}</span>` : ""}
-          <span class="mem-pill">${esc(hwShort)}</span>
+          ${memRange ? pill(null, "memory", memRange, "mem-pill") : ""}
+          ${pill(null, "hardware", hwShort, "mem-pill")}
         </div>
         <div class="model-card-actions">
           <button class="chart-toggle-btn share-link-btn" data-copy-model="${esc(modelFamily)}" data-copy-tier="${esc(tierId)}" type="button" title="Copy direct link to ${esc(modelFamily)}">
@@ -855,11 +963,11 @@
           <thead>
             <tr>
               <th class="col-rank">#</th>
-              ${thHtml("engine", "Engine &amp; Fidelity", "", false)}
+              ${thHtml("engine", "Engine &amp; Precision", "", false)}
               ${thHtml("composite", "SparkIndex", "/ 100")}
               ${thHtml("quality", "Quality", "12 tasks")}
               ${thHtml("needles", "Needles", "2-hop")}
-              ${thHtml("fidelity_nll", "Fidelity", "ΔNLL")}
+              ${thHtml("fidelity_nll", "Prompt NLL", "max Δ")}
               ${thHtml("c4_wall", "Stag. C4", "wall (s)")}
               ${thHtml("decode_code", "Code", "tok/s")}
               ${thHtml("decode_prose", "Prose", "tok/s")}
@@ -904,7 +1012,7 @@
         return `<div class="tier-group">
           <div class="tier-header">
             <div class="tier-title-wrap">
-              <span class="tp-pill ${isTp1 ? "tp1" : ""}">${esc(tierMeta.label)}</span>
+              ${pill(null, "hardware", tierMeta.label, `tp-pill ${isTp1 ? "tp1" : ""}`)}
               <span class="tier-sub">${esc(desc)}</span>
             </div>
           </div>
@@ -915,7 +1023,8 @@
 
     // Bind row clicks -> drawer
     root.querySelectorAll("tr[data-id]").forEach((tr) => {
-      tr.addEventListener("click", () => {
+      tr.addEventListener("click", (e) => {
+        if (e.target.closest("[data-explain]")) return;
         const run = state.data.runs.find((x) => x.id === tr.dataset.id);
         if (run) openDrawer(run);
       });
@@ -1014,7 +1123,7 @@
 
     const mode = state.chartModeByModel.get(ck) || "composite";
     if (mode === "composite") {
-      caption.textContent = "SparkIndex 6-pillar breakdown (0–100 · 45% absolute quality/recall/fidelity + 55% per-model serving)";
+      caption.textContent = "SparkIndex 6-pillar breakdown (0–100 · 45% quality/recall/NLL + 55% per-model serving)";
       renderCompositeChart(slot, legend, runs);
     } else if (mode === "decode") {
       caption.textContent = "Median single-stream decode throughput (tok/s, higher is better)";
@@ -1048,6 +1157,19 @@
     return base.length > 30 ? base.slice(0, 29) + "…" : base;
   }
 
+  function nllPoints(run, key, points) {
+    const missing = run.metrics.fidelity?.[key + "_delta_nll"] == null;
+    return fmt(points, 1) + "/4" + (missing ? " (allowance)" : "");
+  }
+
+  function referenceInfo(run, key) {
+    const reference = state.data.fidelity_anchors[run.model_display] || {};
+    const ids = reference[key + "_runs"] || [];
+    if (!ids.length) return "No reference";
+    const note = ids.length === 1 && ids[0] === run.id ? "self only" : ids.includes(run.id) ? "includes this run" : "other runs";
+    return `${fmt(reference[key + "_nll"], 4)} (${ids.length}, ${note})`;
+  }
+
   function renderCompositeChart(container, legend, runs) {
     const sorted = [...runs].sort((a, b) => (b.composite?.total || 0) - (a.composite?.total || 0));
     const rowH = 34;
@@ -1068,7 +1190,6 @@
 
     sorted.forEach((r, idx) => {
       const y0 = padT + idx * rowH;
-      const fidIcon = FIDELITY_META[r.fidelity]?.icon || "";
       svg += `<text x="${padL - 12}" y="${y0 + 20}" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600">${esc(shortEngineLabel(r))}</text>`;
 
       let cursorX = padL;
@@ -1079,7 +1200,7 @@
         const segW = (val / 100) * plotW;
         let detail = "";
         if (p.key === "fidelity") {
-          detail = `<br><span style='color:var(--text-muted)'>Needles ${fmt(sub.needles, 1)}/12 · Short ${fmt(sub.fidelity_short, 1)}/4 · 32K ${fmt(sub.fidelity_32k, 1)}/4</span>`;
+          detail = `<br><span style='color:var(--text-muted)'>Needles ${fmt(sub.needles, 1)}/12 · Short ${nllPoints(r, "short", sub.fidelity_short)} · 32K ${nllPoints(r, "long_32k", sub.fidelity_32k)}</span>`;
         } else if (p.key === "prefill") {
           const spd = sub.replay_speedup != null ? ` (${sub.replay_speedup >= 10 ? Math.round(sub.replay_speedup) : fmt(sub.replay_speedup, 1)}×)` : "";
           detail = `<br><span style='color:var(--text-muted)'>Cold ${fmt(sub.cold_prefill, 1)}/9${sub.cold_prefill_unverified ? " (unver)" : ""} · Replay ${fmt(sub.replay, 1)}/6${spd}</span>`;
@@ -1088,13 +1209,12 @@
             ? `<br><span style='color:var(--text-muted)'>Wall ${fmt(sub.c4_wall, 1)}/17 · Complete ${fmt(sub.c4_complete, 1)}/3</span>`
             : `<br><span style='color:var(--text-muted)'>Wall ${fmt(sub.c4_wall, 1)}/14 · Gap ${fmt(sub.c4_gap, 1)}/3 · Complete ${fmt(sub.c4_complete, 1)}/3</span>`;
         }
-        const tip = `<strong>${r.engine_display}</strong> (${r.fidelity})<br>${p.label}: <span class='mono'>${fmt(val, 1)} / ${p.max}</span>${detail}<br>Total SparkIndex: <span class='mono'>${fmt(r.composite.total, 1)}</span>`;
+        const tip = `<strong>${esc(r.engine_display)}</strong> (${precisionLabel(r)})<br>${p.label}: <span class='mono'>${fmt(val, 1)} / ${p.max}</span>${detail}<br>Total SparkIndex: <span class='mono'>${fmt(r.composite.total, 1)}</span>`;
         svg += `<rect class="chart-hit" data-tip="${esc(tip)}" x="${cursorX.toFixed(1)}" y="${y0 + 7}" width="${Math.max(1.5, segW - 1.5).toFixed(1)}" height="16" rx="3" fill="${p.color}" opacity="0.92" />`;
         cursorX += segW;
       });
 
-      const fidColor = r.fidelity === "lossy" ? "var(--red)" : r.fidelity === "lossless" ? "var(--green-bright)" : "var(--cyan)";
-      svg += `<text x="${cursorX + 8}" y="${y0 + 19}" fill="var(--text)" font-size="11.5" font-weight="700" font-family="var(--font-mono)">${fmt(r.composite.total, 1)} <tspan fill="${fidColor}" font-size="10">${fidIcon}</tspan></text>`;
+      svg += `<text x="${cursorX + 8}" y="${y0 + 19}" fill="var(--text)" font-size="11.5" font-weight="700" font-family="var(--font-mono)">${fmt(r.composite.total, 1)}</text>`;
     });
 
     svg += `</svg>`;
@@ -1204,7 +1324,7 @@
       const d = pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
       svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" opacity="0.92" />`;
       pts.forEach((p) => {
-        const tip = `<strong>${r.engine_display}</strong> (${r.fidelity})<br>${p.label}: <span class='mono'>${fmt(p.v, 1)} ${cfg.unit}</span>`;
+        const tip = `<strong>${esc(r.engine_display)}</strong> (${precisionLabel(r)})<br>${p.label}: <span class='mono'>${fmt(p.v, 1)} ${cfg.unit}</span>`;
         svg += `<circle class="chart-hit" data-tip="${esc(tip)}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.2" fill="${c}" stroke="var(--bg-elevated-solid)" stroke-width="2" />`;
       });
     });
@@ -1280,14 +1400,14 @@
       ? `C4: ${fmt(sub.c4_wall, 1)}/17 wall + ${fmt(sub.c4_complete, 1)}/3 tok`
       : `C4: ${fmt(sub.c4_wall, 1)}/14 wall + ${fmt(sub.c4_gap, 1)}/3 gap + ${fmt(sub.c4_complete, 1)}/3 comp`;
     const prefSubTxt = `Prefill: ${fmt(sub.cold_prefill, 1)}/9 cold${sub.cold_prefill_unverified ? " (unver)" : ""} + ${fmt(sub.replay, 1)}/6 replay${repSpdLabel}`;
-    const fidSubTxt = `Fid: ${fmt(sub.needles, 1)}/12 needles + ${fmt(sub.fidelity_short, 1)}/4 short + ${fmt(sub.fidelity_32k, 1)}/4 32K`;
+    const fidSubTxt = `${fmt(sub.needles, 1)}/12 needles + ${nllPoints(r, "short", sub.fidelity_short)} short + ${nllPoints(r, "long_32k", sub.fidelity_32k)} 32K`;
 
     sections.push(`<div class="drawer-score-card">
       ${renderRingSvg(r.composite.total, colorFor(r), 74)}
       <div style="display:flex;flex-direction:column;gap:9px">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          ${fidelityBadge(r, true)}
-          ${m.cold_cache_verified ? `<span class="badge-verified-sm">Cold Cache ✓</span>` : ""}
+          ${precisionBadge(r, true)}
+          ${m.cold_cache_verified ? pill(r, "cold", "Cold Cache ✓", "badge-verified-sm") : ""}
         </div>
         <div class="pillar-list">
           ${PILLARS.map(
@@ -1305,10 +1425,16 @@
       </div>
     </div>`);
 
+    if (r.precision_note || r.precision_source) {
+      const source = r.precision_source?.startsWith("https://")
+        ? ` <a href="${esc(r.precision_source)}" target="_blank" rel="noopener">Precision evidence</a>` : "";
+      sections.push(`<div class="note-box">${esc(r.precision_note || "")}${source}</div>`);
+    }
+
     if (r.notes || r.quality_note) {
       sections.push(`<div class="note-box">
         ${r.notes ? `<div>${esc(r.notes)}</div>` : ""}
-        ${r.quality_note ? `<div style="margin-top:6px"><strong>Quality disclosure:</strong> ${esc(r.quality_note)}</div>` : ""}
+        ${r.quality_note ? `<div style="margin-top:6px"><strong>Quality disclosure</strong> · ${esc(r.quality_note)}</div>` : ""}
       </div>`);
     }
 
@@ -1327,7 +1453,7 @@
     ];
     if (r.card_url) links.push(`<a class="btn btn-ghost" href="${esc(r.card_url)}" target="_blank" rel="noopener">View Scorecard (CARD.md) ↗</a>`);
     if (r.source_url) links.push(`<a class="btn btn-ghost" href="${esc(r.source_url)}" target="_blank" rel="noopener">Source Repo &amp; Receipts ↗</a>`);
-    links.push(`<a class="btn btn-ghost" href="https://github.com/Enntity/sparkmodelbench/tree/main/leaderboard/runs/${esc(r.id)}" target="_blank" rel="noopener">Raw result.json ↗</a>`);
+    links.push(`<a class="btn btn-ghost" href="${receiptUrl(r, "result.json")}" target="_blank" rel="noopener">Raw result.json ↗</a>`);
     sections.push(`<div class="drawer-links">${links.join("")}</div>`);
 
     const pkgRuns = packageHistoryFor(r);
@@ -1342,11 +1468,11 @@
                 const isThis = pr.id === r.id;
                 const isBest = pr.is_current_best !== false;
                 const stBadge = isBest
-                  ? `<span class="badge badge-pass">${isThis ? "Current · Viewing" : "Current best"}</span>`
-                  : `<span class="badge ${isThis ? "badge-history" : "badge-archived"}">${isThis ? "Viewing" : "Historical"}</span>`;
+                  ? pill(pr, "history", isThis ? "Current · Viewing" : "Current best", "badge badge-pass")
+                  : pill(pr, "history", isThis ? "Viewing" : "Historical", `badge ${isThis ? "badge-history" : "badge-archived"}`);
                 return `<tr class="history-row-clickable ${isThis ? "history-row-current" : ""}" data-open-run="${esc(pr.id)}">
                   <td class="mono">${esc(pr.date)}</td>
-                  <td>${esc(pr.engine_display)}</td>
+                  <td>${esc(pr.engine_display)} ${precisionBadge(pr)}</td>
                   <td class="num mono">${fmt(pr.composite?.total, 1)}</td>
                   <td class="num">${pr.metrics.quality.passed}/${pr.metrics.quality.total}</td>
                   <td class="num">${fmt(pr.metrics.decode.code?.tokens_s, 1)}</td>
@@ -1362,6 +1488,7 @@
 
     if (m.quality.tasks.length) {
       sections.push(`<div class="drawer-section">
+        ${m.quality.has_footnote ? `<p>Raw artefacts ${m.quality.raw_passed}/${m.quality.total} · <a href="${receiptUrl(r, "quality_review.json")}">Reviewed checks</a></p>` : ""}
         <h3>RigMark Quality (${m.quality.passed}/${m.quality.total}${m.quality.has_footnote ? "*" : ""} passed · ${fmt(m.quality.total_wall_s, 1)} s total)</h3>
         <table class="sub-table">
           <thead><tr><th>Task</th><th>Passed</th><th>Finished</th><th class="num">Seconds</th><th class="num">Output tokens</th></tr></thead>
@@ -1370,7 +1497,7 @@
               .map(
                 (t) => `<tr>
               <td class="mono">${esc(t.task)}</td>
-              <td><span class="badge ${t.passed ? "badge-pass" : "badge-fail"}">${t.passed ? "Pass" : "Fail"}</span></td>
+              <td>${pill(r, "quality", (t.passed ? "Pass" : "Fail") + (t.raw_passed !== t.passed ? "*" : ""), `badge ${t.passed ? "badge-pass" : "badge-fail"}`, "", t.task)}</td>
               <td>${t.finished ? "Yes" : esc(t.failure || "No")}</td>
               <td class="num">${fmt(t.wall_s, 2)}</td>
               <td class="num">${fmtInt(t.tokens)}</td>
@@ -1399,7 +1526,7 @@
                 return `<tr>
                   <td class="num">${fmtInt(k)}</td>
                   <td class="num">${fmtInt(d.prompt_tokens_median)}</td>
-                  <td><span class="badge ${cls}">${d.passed}/${d.total}</span></td>
+                  <td>${pill(r, "needles", `${d.passed}/${d.total}`, `badge ${cls}`, "", fmtInt(k) + " tokens")}</td>
                   <td class="num">${fmt(d.wall_s, 1)}</td>
                 </tr>`;
               })
@@ -1409,6 +1536,9 @@
       </div>`);
     }
 
+    if (!m.fidelity) {
+      sections.push('<div class="note-box">Prompt NLL was not reported. Both buckets receive the 1.8-point allowance.</div>');
+    }
     if (m.fidelity) {
       const f = m.fidelity;
       if (f.supported) {
@@ -1419,15 +1549,16 @@
               <td class="num">${fmt(f.long_32k_nll, 4)}</td>
               <td class="num">${fmt(f.long_32k_ppl, 3)}</td>
               <td class="num">${fmtSigned(f.long_32k_delta_nll, 4)}</td>
-              <td><span class="badge badge-pass">Verified</span></td>
+              <td>${pill(r, "nll", f.long_32k_non_finite ? `${f.long_32k_non_finite} nonfinite` : "Measured", "badge badge-neutral", "", "32K")}</td>
             </tr>`
           : `<tr>
               <td>Long 32K (codebase)</td>
               <td colspan="4" style="color:var(--text-dim)">${esc(f.long_32k_note || f.long_32k_status)}</td>
-              <td><span class="badge badge-partial">${esc(f.long_32k_status)}</span></td>
+              <td>${pill(r, "nll", f.long_32k_status, "badge badge-partial", "", "32K")}</td>
             </tr>`;
         sections.push(`<div class="drawer-section">
-          <h3>Distribution Fidelity · Prompt Logprobs (API: <code>${esc(f.api_mode)}</code> · corpus <code>${esc(f.corpus_sha256)}</code>)</h3>
+          <h3>Prompt NLL (API: <code>${esc(f.api_mode)}</code> · corpus <code>${esc(f.corpus_sha256)}</code>)</h3>
+          <p>Historical references · short ${referenceInfo(r, "short")} · 32K ${referenceInfo(r, "long_32k")}. A lower NLL earns no extra points. Prompt scoring may use different kernels from generation.</p>
           <table class="sub-table">
             <thead><tr><th>Bucket</th><th class="num">Scored Tokens</th><th class="num">Mean NLL</th><th class="num">PPL</th><th class="num">ΔNLL vs Ref</th><th>Status</th></tr></thead>
             <tbody>
@@ -1437,7 +1568,7 @@
                 <td class="num">${fmt(f.short_nll, 4)}</td>
                 <td class="num">${fmt(f.short_ppl, 3)}</td>
                 <td class="num">${fmtSigned(f.short_delta_nll, 4)}</td>
-                <td><span class="badge badge-pass">${f.short_non_finite ? `${f.short_non_finite} NaN` : "Verified"}</span></td>
+                <td>${pill(r, "nll", f.short_non_finite ? `${f.short_non_finite} nonfinite` : "Measured", "badge badge-neutral", "", "Short")}</td>
               </tr>
               ${lRow}
             </tbody>
@@ -1445,8 +1576,8 @@
         </div>`);
       } else {
         sections.push(`<div class="drawer-section">
-          <h3>Distribution Fidelity · Prompt Logprobs</h3>
-          <div class="note-box">Prompt logprobs unavailable on this endpoint (45% conservative credit applied): <code>${esc(f.reason || "unsupported")}</code></div>
+          <h3>Prompt NLL</h3>
+          <div class="note-box">Prompt logprobs unavailable on this endpoint (1.8 points per missing bucket): <code>${esc(f.reason || "unsupported")}</code></div>
         </div>`);
       }
     }
@@ -1494,7 +1625,7 @@
                   <td class="num">${fmt(p.cold_tokens_s, 1)}</td>
                   <td class="num">${fmt(p.replay_ttft_s, 3)}</td>
                   <td class="num">${fmtInt(p.replay_tokens_s)}</td>
-                  <td>${p.cold_cache_verified ? `<span class="badge-verified-sm">0 cached ✓</span>` : `<span class="badge badge-partial">unverified</span>`}</td>
+                  <td>${p.cold_cache_verified ? pill(r, "cold", "0 cached ✓", "badge-verified-sm", "", fmtInt(k) + " tokens") : pill(r, "unverified", "unverified", "badge badge-partial", "", fmtInt(k) + " tokens")}</td>
                 </tr>`;
               })
               .join("")}
@@ -1521,7 +1652,7 @@
               <td class="num">${fmt(rd.wall_s, 2)}</td>
               <td class="mono">${rd.ttfts_s.map((t) => fmt(t, 2)).join(", ")}</td>
               <td class="num">${fmt(rd.max_gap_s, 2)}</td>
-              <td><span class="badge ${rd.complete ? "badge-pass" : "badge-partial"}">${rd.complete ? "4/4" : "Partial"}</span></td>
+              <td>${pill(r, "c4", rd.complete ? "4/4" : "Partial", `badge ${rd.complete ? "badge-pass" : "badge-partial"}`, "", rd.round)}</td>
             </tr>`
               )
               .join("")}
@@ -1559,7 +1690,8 @@
       ["Model Checkpoint", app.model],
       ["Model Revision", app.model_revision],
       ["Context Limit", app.context_limit ? fmtInt(app.context_limit) : null],
-      ["KV Cache Dtype", app.kv_cache_dtype],
+      ["Target KV", r.precision.kv.toUpperCase()],
+      ["Original KV declaration", app.kv_cache_dtype],
       ["Serving Engine", app.serving_engine, true],
       ["Serving Image", app.serving_image, true],
       ["Quantisation", app.quantisation, true],
@@ -1583,7 +1715,8 @@
 
     $("drawerBody").innerHTML = sections.join("");
     $("drawerBody").querySelectorAll("[data-open-run]").forEach((el) => {
-      el.addEventListener("click", () => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("[data-explain]")) return;
         const nextRun = state.data.runs.find((x) => x.id === el.dataset.openRun);
         if (nextRun && nextRun.id !== r.id) openDrawer(nextRun, true);
       });
@@ -1670,7 +1803,16 @@
         render();
       });
     }
+    document.addEventListener("click", (e) => {
+      const button = e.target.closest("button[data-explain]");
+      if (button) showExplanation(button);
+    });
+    $("tagClose").addEventListener("click", () => $("tagDialog").close());
+    $("tagDialog").addEventListener("click", (e) => {
+      if (e.target === $("tagDialog")) $("tagDialog").close();
+    });
     document.addEventListener("keydown", (e) => {
+      if ($("tagDialog").open) return;
       if (e.key === "Escape") {
         closeDrawer(true);
         closeAboutModal();
@@ -1678,7 +1820,7 @@
     });
 
     try {
-      const res = await fetch("data/leaderboard.json", { cache: "no-cache" });
+      const res = await fetch("data/leaderboard.json?v=7", { cache: "no-cache" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       state.data = await res.json();
       assignColors(state.data.runs);

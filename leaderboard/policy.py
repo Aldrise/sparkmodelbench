@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Precision describes serving. Only measurements enter scoring."""
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+import re
+from statistics import median
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parent.parent
+CORPUS_BYTES = (ROOT / "fidelity_corpus.json").read_bytes()
+CORPUS_SHA = sha256(CORPUS_BYTES).hexdigest()
+CORPUS = json.loads(CORPUS_BYTES)
+SHORT_IDS = [c["id"] for c in CORPUS["short"]]
+SKIP = json.loads((ROOT / "protocol.json").read_text())["fidelity"]["skip_tokens"]
+FULL_KV = {"bf16", "fp16", "exact"}
+REDUCED_KV = {"bf12", "fp8", "int8", "int4", "nvfp4", "other-reduced"}
+
+
+def precision_tags(precision):
+    """Compute both axes. Unknown evidence never implies full precision."""
+    if not isinstance(precision, dict) or set(precision) != {"target", "kv"}:
+        raise ValueError("precision requires target and kv")
+    target, kv = precision["target"], precision["kv"]
+    if target not in ("native", "reduced", "unknown"):
+        raise ValueError("invalid target precision")
+    if not isinstance(kv, str) or kv not in FULL_KV | REDUCED_KV | {"unknown"}:
+        raise ValueError("invalid target KV format")
+    tags = []
+    if target == "reduced":
+        tags.append("target")
+    if kv in REDUCED_KV:
+        tags.append("kv")
+    if "unknown" in (target, kv):
+        tags.append("unknown")
+    return tags or ["native"]
+
+
+def check_precision_evidence(entry, appliance):
+    """Catch contradictions in explicit dtype declarations, without guessing from engine names."""
+    kv = entry["precision"]["kv"]
+    raw = str(appliance.get("kv_cache_dtype", "")).strip().lower()
+    # The leading target dtype can be followed by a separate draft dtype or prefill shadow.
+    match = re.match(r"^(bf16|fp16|f16|bf12|fp8|int8|int4|nvfp4|q8)(?=$|[\s_/(,])", raw)
+    if match:
+        dtype = {"f16": "fp16", "q8": "int8"}.get(match[1], match[1])
+        if dtype != kv and not (entry.get("precision_note") and entry.get("precision_source")):
+            raise ValueError("KV contradicts the receipt, supply a precision_note and precision_source")
+    if not all(isinstance(entry.get(k, ""), str) for k in
+               ("precision_short", "precision_detail", "precision_note", "precision_source")):
+        raise ValueError("precision descriptions and sources must be text")
+    if entry.get("precision_source"):
+        source = urlsplit(entry["precision_source"])
+        if not entry["precision_source"].startswith("https://") or not source.hostname:
+            raise ValueError("precision_source must link to evidence over HTTPS")
+
+
+def reviewed_quality(review, result, note):
+    """Reconstruct artefact outcomes only for the pinned scorer's literal alias mismatch."""
+    if not isinstance(review, dict) or not review:
+        raise ValueError("empty quality review")
+    lane = result["lanes"]["quality"]
+    if (review.get("reason") != "literal_alias" or not note
+            or result.get("upstreams", {}).get("rigmark-quality") != "452be9d2a9bb19c1085b8048991f6263df9f1b5f"
+            or result.get("model") != "glm-5.3-flash"
+            or review.get("observed_model") != result["model"]
+            or review.get("requested_model") != result["model"]
+            or set(review.get("tasks", {})) != set(lane)):
+        raise ValueError("incomplete or inapplicable quality review")
+    passed = set()
+    for name, row in review["tasks"].items():
+        checks = row.get("checks")
+        if (lane[name].get("passed") is not False or not isinstance(checks, dict)
+                or not checks or any(type(b) is not bool for b in checks.values())
+                or type(row.get("turns")) is not int or row["turns"] <= 0
+                or not re.fullmatch("[a-f0-9]{64}", row.get("sha256", ""))):
+            raise ValueError(f"invalid quality evidence for {name}")
+        if all(checks.values()):
+            passed.add(name)
+    return passed
+
+
+def validate_nll(lane, path):
+    if not lane or not lane.get("supported"):
+        return
+    if lane.get("corpus_sha256") != CORPUS_SHA or lane.get("skip_tokens") != SKIP:
+        raise ValueError("different fidelity corpus or skipped prefix")
+    if (lane.get("short") or {}).get("chunks") != len(SHORT_IDS):
+        raise ValueError("incomplete short corpus")
+    raw = json.loads(path.read_text()) if path.exists() else None
+    if path.exists() and (not isinstance(raw, dict) or raw.get("summary") != lane):
+        raise ValueError("companion fidelity.json differs from result.json")
+    for bucket in ("short", "long_32k"):
+        row = lane.get(bucket) or {}
+        if bucket == "long_32k" and "mean_nll" not in row:
+            continue
+        nll, tokens = row.get("mean_nll"), row.get("scored_tokens")
+        if (type(nll) not in (int, float) or not math.isfinite(nll) or nll < 0
+                or type(tokens) is not int or tokens <= 0
+                or type(row.get("non_finite")) is not int or row["non_finite"] < 0):
+            raise ValueError(f"invalid {bucket} NLL")
+        if raw is None:
+            continue
+        chunks = [c for c in raw["chunks"] if c["bucket"] == bucket]
+        ids = SHORT_IDS if bucket == "short" else [CORPUS["long_32k"]["id"]]
+        if ([c["id"] for c in chunks] != ids
+                or any(c["scored_tokens"] + c["non_finite"] != c["prompt_tokens"] - SKIP for c in chunks)
+                or sum(c["scored_tokens"] for c in chunks) != tokens
+                or sum(c["non_finite"] for c in chunks) != row["non_finite"]
+                or not math.isclose(sum(c["nll_sum"] for c in chunks) / tokens, nll, abs_tol=0.00000051)):
+            raise ValueError(f"{bucket} chunks do not reproduce the summary")
+
+
+def references(runs):
+    """Versioned per-display baselines. A changed entry tag cannot alter any reference."""
+    manifest = json.loads((ROOT / "leaderboard/nll_references.json").read_text())
+    if manifest["corpus_sha256"] != CORPUS_SHA or manifest["skip_tokens"] != SKIP:
+        raise ValueError("NLL reference corpus mismatch")
+    by_id = {r["id"]: r for r in runs}
+    anchors = {}
+    for name, buckets in manifest["models"].items():
+        anchor = {}
+        for key, spec in buckets.items():
+            ids = spec["runs"]
+            if not ids or len(set(ids)) != len(ids) or key not in ("short", "long_32k"):
+                raise ValueError(f"invalid {name} {key} reference")
+            values = []
+            for slug in ids:
+                r = by_id.get(slug)
+                fid = r and r["metrics"]["fidelity"]
+                if (not fid or r["model_display"] != name or fid.get(key + "_non_finite")
+                        or fid.get(key + "_nll") is None):
+                    raise ValueError(f"missing or invalid {name} {key} source {slug}")
+                values.append(fid[key + "_nll"])
+            if round(median(values), 4) != spec["nll"]:
+                raise ValueError(f"{name} {key} reference no longer reproducible")
+            anchor[key + "_nll"] = spec["nll"]
+            anchor[key + "_runs"] = ids
+        anchors[name] = anchor
+    return anchors
