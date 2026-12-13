@@ -60,6 +60,28 @@
       .replace(/[^a-z0-9]+/g, "");
   }
 
+  function chartKey(tierId, modelFamily) {
+    return `${tierId}::${modelFamily}`;
+  }
+
+  function tiersForModel(modelFamily) {
+    if (!state.data) return [];
+    const ids = new Set();
+    for (const r of state.data.runs) {
+      if (r.model_family === modelFamily) ids.add(r.tp_tier);
+    }
+    return state.data.tiers.map((t) => t.id).filter((id) => ids.has(id));
+  }
+
+  function openChartsForModel(modelFamily, mode) {
+    const tiers = state.tier !== "all" ? [state.tier] : tiersForModel(modelFamily);
+    for (const tid of tiers) {
+      const ck = chartKey(tid, modelFamily);
+      state.openCharts.add(ck);
+      if (mode) state.chartModeByModel.set(ck, mode);
+    }
+  }
+
   function resolveTier(raw) {
     if (!raw || !state.data) return "all";
     const s = normSlug(raw);
@@ -128,9 +150,11 @@
       overrides.chart !== undefined
         ? overrides.chart
         : model !== "all"
-          ? state.openCharts.has(model)
-            ? state.chartModeByModel.get(model) || "composite"
-            : "0"
+          ? (() => {
+              const tids = tier && tier !== "all" ? [tier] : tiersForModel(model);
+              const openKey = tids.map((tid) => chartKey(tid, model)).find((k) => state.openCharts.has(k));
+              return openKey ? state.chartModeByModel.get(openKey) || "composite" : "0";
+            })()
           : null;
 
     const params = new URLSearchParams();
@@ -261,15 +285,13 @@
     const chartDisabled = rawChart === "0" || rawChart === "false" || rawChart === "off" || rawChart === "none";
     if (state.model !== "all") {
       if (!chartDisabled) {
-        state.openCharts.add(state.model);
-        if (VALID_CHART_MODES.has(rawChart)) {
-          state.chartModeByModel.set(state.model, rawChart);
-        }
+        openChartsForModel(state.model, VALID_CHART_MODES.has(rawChart) ? rawChart : null);
       }
     } else if (VALID_CHART_MODES.has(rawChart)) {
-      for (const fam of state.data.model_families || []) {
-        state.openCharts.add(fam);
-        state.chartModeByModel.set(fam, rawChart);
+      for (const r of state.data.runs || []) {
+        const ck = chartKey(r.tp_tier, r.model_family);
+        state.openCharts.add(ck);
+        state.chartModeByModel.set(ck, rawChart);
       }
     }
 
@@ -587,7 +609,7 @@
       if (!btn) return;
       state.model = btn.dataset.model;
       if (state.model !== "all") {
-        state.openCharts.add(state.model);
+        openChartsForModel(state.model, null);
       }
       modelTabs.querySelectorAll(".tab-btn").forEach((b) => {
         const act = b.dataset.model === state.model;
@@ -628,10 +650,11 @@
     return `<th class="${cls}" data-sort="${key}">${label}${unitHtml} <span class="sort-ind"></span></th>`;
   }
 
-  function renderModelCard(modelFamily, rawRuns) {
+  function renderModelCard(tierId, modelFamily, rawRuns) {
     const runs = sortRuns(rawRuns);
-    const chartOpen = state.openCharts.has(modelFamily);
-    const chartMode = state.chartModeByModel.get(modelFamily) || "composite";
+    const ck = chartKey(tierId, modelFamily);
+    const chartOpen = state.openCharts.has(ck);
+    const chartMode = state.chartModeByModel.get(ck) || "composite";
     const memRange = runs[0]?.memory_range || "";
     const hwShort = runs[0]?.hardware_short || "";
 
@@ -787,10 +810,10 @@
       .join("");
 
     const chartPanel = chartOpen
-      ? `<div class="model-chart-panel" data-chart-model="${esc(modelFamily)}">
+      ? `<div class="model-chart-panel" data-chart-model="${esc(ck)}">
           <div class="chart-bar-head">
-            <span class="chart-caption" data-chart-caption="${esc(modelFamily)}"></span>
-            <div class="segmented" data-chart-tabs="${esc(modelFamily)}">
+            <span class="chart-caption" data-chart-caption="${esc(ck)}"></span>
+            <div class="segmented" data-chart-tabs="${esc(ck)}">
               ${[
                 ["composite", "SparkIndex"],
                 ["decode", "Decode"],
@@ -805,8 +828,8 @@
                 .join("")}
             </div>
           </div>
-          <div class="chart-svg-slot" data-chart-svg="${esc(modelFamily)}"></div>
-          <div class="chart-legend" data-chart-legend="${esc(modelFamily)}"></div>
+          <div class="chart-svg-slot" data-chart-svg="${esc(ck)}"></div>
+          <div class="chart-legend" data-chart-legend="${esc(ck)}"></div>
         </div>`
       : "";
 
@@ -818,10 +841,10 @@
           <span class="mem-pill">${esc(hwShort)}</span>
         </div>
         <div class="model-card-actions">
-          <button class="chart-toggle-btn share-link-btn" data-copy-model="${esc(modelFamily)}" type="button" title="Copy direct link to ${esc(modelFamily)}">
+          <button class="chart-toggle-btn share-link-btn" data-copy-model="${esc(modelFamily)}" data-copy-tier="${esc(tierId)}" type="button" title="Copy direct link to ${esc(modelFamily)}">
             Link ↗
           </button>
-          <button class="chart-toggle-btn ${chartOpen ? "open" : ""}" data-toggle-chart="${esc(modelFamily)}" type="button">
+          <button class="chart-toggle-btn ${chartOpen ? "open" : ""}" data-toggle-chart="${esc(ck)}" data-toggle-model="${esc(modelFamily)}" type="button">
             ${chartOpen ? "Hide Charts ▴" : "Charts ▾"}
           </button>
         </div>
@@ -877,7 +900,7 @@
       .map(({ tierMeta, byModel }) => {
         const isTp1 = tierMeta.id.startsWith("tp1");
         const desc = TIER_DESCRIPTIONS[tierMeta.id] || `Min ${tierMeta.min_memory_gb} GB memory`;
-        const modelsHtml = [...byModel.entries()].map(([mf, mRuns]) => renderModelCard(mf, mRuns)).join("");
+        const modelsHtml = [...byModel.entries()].map(([mf, mRuns]) => renderModelCard(tierMeta.id, mf, mRuns)).join("");
         return `<div class="tier-group">
           <div class="tier-header">
             <div class="tier-title-wrap">
@@ -918,7 +941,10 @@
     root.querySelectorAll("[data-copy-model]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const mf = btn.dataset.copyModel;
-        const url = buildShareUrl({ tier: "all", model: mf, search: "", runId: null, chart: state.chartModeByModel.get(mf) || "composite" });
+        const tid = btn.dataset.copyTier;
+        const ck = chartKey(tid, mf);
+        const shareTier = tiersForModel(mf).length > 1 ? tid : "all";
+        const url = buildShareUrl({ tier: shareTier, model: mf, search: "", runId: null, chart: state.chartModeByModel.get(ck) || "composite" });
         copyShareLink(url, btn);
       });
     });
@@ -926,29 +952,31 @@
     // Bind chart toggles
     root.querySelectorAll("[data-toggle-chart]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const mf = btn.dataset.toggleChart;
-        if (state.openCharts.has(mf)) state.openCharts.delete(mf);
-        else state.openCharts.add(mf);
+        const ck = btn.dataset.toggleChart;
+        const mf = btn.dataset.toggleModel;
+        if (state.openCharts.has(ck)) state.openCharts.delete(ck);
+        else state.openCharts.add(ck);
         if (state.model === mf) syncUrl(false);
         render();
       });
     });
 
     // Render any open per-model charts
-    for (const { byModel } of tiersToRender) {
+    for (const { tierMeta, byModel } of tiersToRender) {
       for (const [mf, mRuns] of byModel.entries()) {
-        if (!state.openCharts.has(mf)) continue;
-        const tabWrap = root.querySelector(`[data-chart-tabs="${CSS.escape(mf)}"]`);
+        const ck = chartKey(tierMeta.id, mf);
+        if (!state.openCharts.has(ck)) continue;
+        const tabWrap = root.querySelector(`[data-chart-tabs="${CSS.escape(ck)}"]`);
         if (tabWrap) {
           tabWrap.addEventListener("click", (e) => {
             const b = e.target.closest(".seg-btn");
             if (!b) return;
-            state.chartModeByModel.set(mf, b.dataset.mode);
+            state.chartModeByModel.set(ck, b.dataset.mode);
             if (state.model === mf) syncUrl(false);
             render();
           });
         }
-        drawModelChart(mf, sortRuns(mRuns));
+        drawModelChart(ck, sortRuns(mRuns));
       }
     }
   }
@@ -978,13 +1006,13 @@
     });
   }
 
-  function drawModelChart(modelFamily, runs) {
-    const slot = document.querySelector(`[data-chart-svg="${CSS.escape(modelFamily)}"]`);
-    const legend = document.querySelector(`[data-chart-legend="${CSS.escape(modelFamily)}"]`);
-    const caption = document.querySelector(`[data-chart-caption="${CSS.escape(modelFamily)}"]`);
+  function drawModelChart(ck, runs) {
+    const slot = document.querySelector(`[data-chart-svg="${CSS.escape(ck)}"]`);
+    const legend = document.querySelector(`[data-chart-legend="${CSS.escape(ck)}"]`);
+    const caption = document.querySelector(`[data-chart-caption="${CSS.escape(ck)}"]`);
     if (!slot) return;
 
-    const mode = state.chartModeByModel.get(modelFamily) || "composite";
+    const mode = state.chartModeByModel.get(ck) || "composite";
     if (mode === "composite") {
       caption.textContent = "SparkIndex 6-pillar breakdown (0–100 · 45% absolute quality/recall/fidelity + 55% per-model serving)";
       renderCompositeChart(slot, legend, runs);
