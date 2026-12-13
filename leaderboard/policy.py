@@ -13,13 +13,16 @@ CORPUS_BYTES = (ROOT / "fidelity_corpus.json").read_bytes()
 CORPUS_SHA = sha256(CORPUS_BYTES).hexdigest()
 CORPUS = json.loads(CORPUS_BYTES)
 SHORT_IDS = [c["id"] for c in CORPUS["short"]]
-SKIP = json.loads((ROOT / "protocol.json").read_text())["fidelity"]["skip_tokens"]
+PLAN = json.loads((ROOT / "protocol.json").read_text())
+SKIP = PLAN["fidelity"]["skip_tokens"]
+NLL_TOLERANCE = 0.015
+NLL_RED = 0.050
 FULL_KV = {"bf16", "fp16", "exact"}
 REDUCED_KV = {"bf12", "fp8", "int8", "int4", "nvfp4", "other-reduced"}
 
 
-def precision_tags(precision):
-    """Compute both axes. Unknown evidence never implies full precision."""
+def precision_flags(precision):
+    """Original-model and cache filters are separate from serving badges."""
     if not isinstance(precision, dict) or set(precision) != {"target", "kv"}:
         raise ValueError("precision requires target and kv")
     target, kv = precision["target"], precision["kv"]
@@ -34,12 +37,67 @@ def precision_tags(precision):
         tags.append("kv")
     if "unknown" in (target, kv):
         tags.append("unknown")
-    return tags or ["native"]
+    return tags
+
+
+def verified_cold(counts):
+    return (isinstance(counts, list) and len(counts) == PLAN["prefill_pairs"]
+            and all(type(count) is int and count == 0 for count in counts))
+
+
+def prefill_gaps(lane, limit):
+    """Require the protocol's cold/replay pairs at every depth that fits."""
+    gaps = {}
+    for depth in PLAN["prefill_depths"]:
+        if limit and depth + 8 > limit:  # run.py reserves eight output tokens
+            continue
+        row = (lane or {}).get(str(depth)) or {}
+        cold, replay = row.get("cold") or {}, row.get("warm_replay") or {}
+        if not row or "skip" in row:
+            reason = "No prefill measurement"
+        elif any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+                 for sample in (cold, replay) for v in (sample.get("ttft_s"), sample.get("tokens_s"))):
+            reason = "Missing or invalid cold or replay timing"
+        elif any(not isinstance(counts, list) or len(counts) != PLAN["prefill_pairs"]
+                 for counts in (cold.get("cached_tokens"), replay.get("cached_tokens"))):
+            reason = "Incomplete records for the cold and replay pairs"
+        elif not verified_cold(cold["cached_tokens"]):
+            reason = "Could not verify zero reused tokens on every cold read"
+        else:
+            continue
+        gaps.setdefault(reason, []).append(depth)
+    return gaps
+
+
+def run_badges(run, prefill):
+    """Read the final signed comparisons. Never feed badges back into scoring."""
+    f = run["metrics"].get("fidelity") or {}
+    gaps, deltas = {}, []
+    for key in ("short", "long_32k"):
+        delta = f.get(key + "_delta_nll")
+        if not f.get("supported") or f.get(key + "_nll") is None:
+            gaps[key] = "unmeasured"
+        elif delta is None:
+            gaps[key] = "no reference"
+        else:
+            deltas.append(delta)
+            if f.get(key + "_non_finite"):
+                gaps[key] = "invalid token probabilities"
+    if prefill:
+        gaps["prefill"] = prefill
+    worst = max(deltas, default=0)
+    return {
+        "native": run["checkpoint_use"] == "as_shipped" and run["precision"]["kv"] in FULL_KV,
+        "lossy": "red" if worst > NLL_RED else "yellow" if worst > NLL_TOLERANCE else None,
+        "incomplete": gaps or None,
+    }
 
 
 def check_precision_evidence(entry, appliance):
     """Catch contradictions in explicit dtype declarations, without guessing from engine names."""
     kv = entry["precision"]["kv"]
+    if entry.get("checkpoint_use") not in ("as_shipped", "modified", "unknown"):
+        raise ValueError("checkpoint_use must be as_shipped, modified or unknown")
     raw = str(appliance.get("kv_cache_dtype", "")).strip().lower()
     # The leading target dtype can be followed by a separate draft dtype or prefill shadow.
     match = re.match(r"^(bf16|fp16|f16|bf12|fp8|int8|int4|nvfp4|q8)(?=$|[\s_/(,])", raw)

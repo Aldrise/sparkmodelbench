@@ -44,7 +44,7 @@ SCORING_WEIGHTS = {
 }
 
 # Excess prompt NLL in nats above each model's historical reference.
-FIDELITY_DEADBAND_NATS = 0.015
+FIDELITY_DEADBAND_NATS = policy.NLL_TOLERANCE
 FIDELITY_SPAN_NATS = 0.12
 FIDELITY_UNVERIFIED_CREDIT = 0.45
 
@@ -315,12 +315,12 @@ def receipt_lines(entry_text, result_text):
     """Deep-link to the original JSON without rewriting a submitted receipt."""
     lines = {}
     for number, line in enumerate(entry_text.splitlines(), 1):
-        if re.match(r'^\s*"precision"\s*:', line):
-            lines["precision"] = number
-            break
+        match = re.match(r'^\s*"(precision|checkpoint_use)"\s*:', line)
+        if match:
+            lines[match[1]] = number
     # Some keys (e.g. c4) also appear in the protocol before lanes.
     for number, line in enumerate(result_text.splitlines(), 1):
-        match = re.match(r'^\s*"(appliance|lanes|decode|quality|needles|fidelity|prefill|c4)"\s*:\s*\{', line)
+        match = re.match(r'^\s*"(appliance|lanes|decode|quality|needles|fidelity|prefill|c4|errors)"\s*:\s*\{', line)
         if match and (match[1] in ("appliance", "lanes") or "lanes" in lines):
             lines.setdefault(match[1], number)
     return lines  # Compact JSON can always link to the file itself.
@@ -356,10 +356,11 @@ def load_and_validate_run(run_dir: Path):
         errors.append(f"{run_dir.name}: result.json missing 'lanes' or 'appliance'")
         return None, errors
 
-    if any(k in entry for k in ("fidelity", "fidelity_label", "precision_tags", "quality_passed_override", "quality_passed_tasks")):
+    if any(k in entry for k in ("fidelity", "fidelity_label", "precision_tags", "badges",
+                                "native", "lossy", "incomplete", "quality_passed_override", "quality_passed_tasks")):
         errors.append(f"{run_dir.name}: direct badge and task-count overrides are not allowed")
     try:
-        tags = policy.precision_tags(entry.get("precision"))
+        flags = policy.precision_flags(entry.get("precision"))
         policy.check_precision_evidence(entry, result["appliance"])
         policy.validate_nll(result["lanes"].get("fidelity"), run_dir / "fidelity.json")
         review = run_dir / "quality_review.json"
@@ -412,10 +413,10 @@ def load_and_validate_run(run_dir: Path):
             prefill[depth] = {"skip": row["skip"]}
         else:
             any_prefill = True
-            cold = row["cold"]
-            replay = row["warm_replay"]
+            cold = row.get("cold") or {}
+            replay = row.get("warm_replay") or {}
             observed = cold.get("cached_tokens") or []
-            verified = bool(observed) and all(n == 0 for n in observed)
+            verified = policy.verified_cold(observed)
             if not verified:
                 cold_cache_verified_all = False
             prefill[depth] = {
@@ -636,7 +637,9 @@ def load_and_validate_run(run_dir: Path):
         "memory_range": entry.get("memory_range", ""),
         "precision_short": entry["precision_short"],
         "precision": entry["precision"],
-        "precision_tags": tags,
+        "precision_flags": flags,
+        "checkpoint_use": entry["checkpoint_use"],
+        "_prefill_gaps": policy.prefill_gaps(prefill_lane, appliance.get("context_limit")),
         "precision_detail": entry["precision_detail"],
         "precision_source": entry.get("precision_source", ""),
         "precision_note": entry.get("precision_note", ""),
@@ -734,6 +737,9 @@ def build(check_only=False):
     # never distort the active leaderboard ceiling, while still scoring history on the same scale.
     family_anchors = _score_runs(active_only_anchors=True)
 
+    for run in runs:
+        run["badges"] = policy.run_badges(run, run.pop("_prefill_gaps"))
+
     runs.sort(key=lambda r: (not r["is_current_best"], -r["composite"]["total"], r["id"]))
 
     families = sorted({r["model_family"] for r in runs})
@@ -752,8 +758,15 @@ def build(check_only=False):
     tiers = sorted(tier_lookup.values(), key=lambda x: (-x["min_memory_gb"], x["id"]))
 
     active_count = sum(1 for r in runs if r["is_current_best"])
+    reference_text = (ROOT / "leaderboard/nll_references.json").read_text()
+    reference_lines = {
+        match[1]: number for number, line in enumerate(reference_text.splitlines(), 1)
+        if (match := re.match(r'^\s*"([^"]+)"\s*:\s*\{', line)) and match[1] in fidelity_anchors
+    }
     payload = {
-        "schema_version": 7,
+        "schema_version": 8,
+        "badge_thresholds": {"yellow_above": policy.NLL_TOLERANCE, "red_above": policy.NLL_RED},
+        "reference_lines": reference_lines,
         "scoring_version": "2.1",
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
         "scoring_weights": SCORING_WEIGHTS,

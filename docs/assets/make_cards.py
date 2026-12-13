@@ -477,10 +477,13 @@ def render_html(variant, summary, logo_data_uri):
     text-transform: uppercase;
     padding: 4px 10px;
     border-radius: 999px;
-    background: rgba(0, 229, 255, 0.13);
-    color: #00e5ff;
-    border: 1px solid rgba(0, 229, 255, 0.42);
+    background: #162130;
+    color: #adc0d2;
+    border: 1px solid currentColor;
   }}
+  .fid-native {{ background: #0a3029; color: #34d399; }}
+  .fid-yellow {{ background: #302516; color: #fbbf24; }}
+  .fid-red {{ background: #351624; color: #fb7185; }}
   .fid-note {{
     font-family: "JetBrains Mono", monospace;
     font-size: {11.5 if is_banner else 10.5}px;
@@ -744,9 +747,11 @@ def render_html(variant, summary, logo_data_uri):
           </div>
 
           <div class="badge-row">
-            <span class="fid-badge">Target precision</span>
-            <span class="fid-badge">KV precision</span>
-            <span class="fid-note">· Unedited JSON receipts</span>
+            <span class="fid-badge fid-native">Native</span>
+            <span class="fid-badge fid-yellow">! Lossy</span>
+            <span class="fid-badge fid-red">!! Lossy</span>
+            <span class="fid-badge">Incomplete</span>
+            <span class="fid-note">· Run receipts</span>
           </div>
         </div>
 

@@ -9,21 +9,18 @@
     { key: "concurrency", label: "Concurrency", short: "Conc", max: 8, color: "#f472b6" },
   ];
 
-  function precisionLabel(run) {
-    const tags = run.precision_tags;
-    if (tags.includes("native")) return "Native";
-    const parts = [];
-    if (tags.includes("target")) parts.push("target");
-    if (tags.includes("kv")) parts.push("KV");
-    const label = parts.length ? "Reduced " + parts.join(" + ") : "";
-    const unknown = [];
-    if (run.precision.target === "unknown") unknown.push("Target");
-    if (run.precision.kv === "unknown") unknown.push("KV");
-    return [label, unknown.length ? unknown.join(" + ") + " unknown" : ""].filter(Boolean).join(" · ");
-  }
+  const badgeHelp = {
+    native: ["Native", "This engine serves the provider’s version of the model at its supplied precision, with full or exactly preserved working memory (KV). The provider may already have compressed it. Green describes how the engine runs it. It makes no claim about answer quality."],
+    lossy: ["Lossy", "The model found a fixed sample of text harder to predict than the historical reference. The label measures that difference. It cannot tell us whether the model file or the engine caused it, or how good a particular answer will be."],
+    incomplete: ["Incomplete", "We could not verify every prompt prediction or reading-speed test. This label describes missing evidence. The other measured results still count."],
+  };
 
-  function hasReduction(run) {
-    return run.precision_tags.includes("target") || run.precision_tags.includes("kv");
+  function badgeLabel(run) {
+    const labels = [];
+    if (run.badges.native) labels.push("Native");
+    if (run.badges.lossy) labels.push("Lossy (" + run.badges.lossy + ")");
+    if (run.badges.incomplete) labels.push("Incomplete");
+    return labels.join(" · ");
   }
 
   const TIER_DESCRIPTIONS = {
@@ -32,7 +29,7 @@
   };
 
   const BASE_TITLE = "SparkModelBench · Enntity Labs Inference Leaderboard";
-  const VALID_FIDELITIES = new Set(["all", "native", "target", "kv", "unknown", "lossy"]);
+  const VALID_FIDELITIES = new Set(["all", "native", "lossy", "yellow", "red", "incomplete", "target", "kv", "unknown"]);
   const VALID_CHART_MODES = new Set(["composite", "decode", "prefill", "concurrency", "c4"]);
   const VALID_SORT_KEYS = new Set([
     "composite",
@@ -433,17 +430,58 @@
       data-context="${esc(context)}" aria-haspopup="dialog" aria-label="${esc(name)}">${esc(label)}</button>`;
   }
 
-  function precisionBadge(run, showDetail = false) {
-    const label = precisionLabel(run);
-    return pill(run, "precision", showDetail ? label + " · " + run.precision_detail : label, "fid-badge", run.precision_detail);
+  function runBadges(run) {
+    const {native, lossy, incomplete} = run.badges;
+    return [
+      native ? pill(run, "native", "Native", "fid-badge fid-native", "Provider precision preserved") : "",
+      lossy ? pill(run, "lossy", "Lossy", "fid-badge fid-" + lossy, "Higher prompt NLL", lossy + " warning") : "",
+      incomplete ? pill(run, "incomplete", "Incomplete", "fid-badge fid-incomplete", "See missing evidence") : "",
+    ].join(" ");
   }
 
-  const precisionHelp = {
-    native: "The model uses the precision its creator shipped, and keeps its working memory at full precision. This earns no bonus and does not guarantee correct answers.",
-    target: "The target is the model that chooses the final words. It uses fewer digits for some numbers or calculations than the original release. This includes changes made before the model was loaded.",
-    kv: "KV is the model’s working memory of earlier text. This setup stores some of it with fewer digits. An FP8 cache alone qualifies.",
-    unknown: "The records leave part of the setup unclear. This carries no penalty. Any confirmed reduction still appears.",
-  };
+  function coverageFacts(run, facts, link) {
+    const gaps = run.badges.incomplete;
+    const f = run.metrics.fidelity;
+    if (gaps.short || gaps.long_32k) {
+      if (!f?.supported) {
+        facts.push(f ? "Short and 32K NLL · The server did not provide the word probabilities needed to score the text."
+                     : "Short and 32K NLL · No prompt prediction results were submitted.");
+      } else {
+        for (const [key, name] of [["short", "Short"], ["long_32k", "32K"]]) {
+          if (!gaps[key]) continue;
+          let why = gaps[key];
+          if (key === "long_32k" && why === "unmeasured") {
+            const cap = f.long_32k_note?.match(/prompt too long for prompt_logprobs \(max (\d+)\)/);
+            if (cap) why = `The server only returns probabilities for up to ${fmtInt(Number(cap[1]))} tokens. This limit applies to scoring, not to recall.`;
+            else if (f.long_32k_status === "skipped") why = "The long text was skipped. " + f.long_32k_note;
+            else why = "The server returned no usable result for the long text.";
+          }
+          facts.push(`${name} NLL · ${why}`);
+        }
+      }
+      if (run.errors?.fidelity) facts.push("NLL server report · " + run.errors.fidelity);
+      const section = f ? "fidelity" : run.errors?.fidelity ? "errors" : "lanes";
+      link(receiptUrl(run, "result.json", section), "NLL receipt");
+      if (gaps.short === "no reference" || gaps.long_32k === "no reference") link(referenceUrl(run), "Reference list");
+    }
+    if (gaps.prefill) {
+      for (const [reason, depths] of Object.entries(gaps.prefill)) {
+        facts.push(`Prefill · ${depths.map(d => d / 1024 + "K").join(", ")} · ${reason}.`);
+      }
+      if (run.errors?.prefill) {
+        facts.push("Server report · " + run.errors.prefill);
+        link(receiptUrl(run, "result.json", "errors"), "Prefill error");
+      }
+      link(receiptUrl(run, "result.json", run.receipt_lines.prefill ? "prefill" : "lanes"), "Prefill receipt");
+      facts.push("We time a first read and an immediate replay. Each first read must start from scratch. Tests that exceed the context window with eight output tokens reserved are excluded.");
+    }
+  }
+
+  function referenceUrl(run) {
+    const line = state.data.reference_lines[run.model_display];
+    return repo + "/blob/main/leaderboard/nll_references.json" + (line ? "#L" + line : "");
+  }
+
   const tagHelp = {
     quality: ["Task checks", "The tests check the work the model produced, such as whether its code passes tests. More passes are better. Together they count for up to 20 points.", "quality"],
     gates: ["Completion checks", "These checks ask whether the model finished the required output in the speed tests. They count for up to 5 points. Passing them alone says little about the correctness of an answer.", "decode"],
@@ -469,35 +507,32 @@
     const {explain: kind, runId, context} = button.dataset;
     const run = runId && state.data.runs.find(r => r.id === runId);
     const label = button.textContent.trim();
-    const isPrecision = kind === "precision" || Object.hasOwn(precisionHelp, kind);
-    const [title, description, section] = tagHelp[kind] || [];
+    const isBadge = Object.hasOwn(badgeHelp, kind);
+    const [title, description, section] = (isBadge ? badgeHelp : tagHelp)[kind] || [];
     const facts = [], links = [];
     const link = (url, name) => links.push(`<a href="${esc(url)}" rel="noopener" target="_blank">${esc(name)} ↗</a>`);
-    const body = [];
-    if (isPrecision) {
-      const tags = run ? run.precision_tags : [kind];
-      for (const tag of tags) body.push(precisionHelp[tag]);
-      if (tags.includes("target") || tags.includes("kv")) {
-        body.push("This is called lossy because some numeric detail can be lost. It can save memory or time and may change an answer. The tag itself costs no points.");
-      }
-    } else {
-      body.push(description);
+    const body = [description];
+    if (kind === "lossy") {
+      const limits = state.data?.badge_thresholds || {yellow_above: 0.015, red_above: 0.050};
+      body.push(`Use the largest increase in negative log-likelihood (NLL) across the short and 32K texts. Yellow means above +${fmt(limits.yellow_above, 3)} through +${fmt(limits.red_above, 3)}. Red means above +${fmt(limits.red_above, 3)}. Lower NLL never triggers this warning.`);
     }
     if (run) {
       const {quality: q, needles: n, fidelity: f} = run.metrics;
       const sub = run.composite.subscores;
-      if (isPrecision) {
+      if (kind === "native") {
         facts.push(run.precision_detail, run.precision_note);
-        const recall = n?.total ? `${n.passed}/${n.total} recall checks` : "Recall unmeasured";
-        const coverage = !f?.supported ? "No prompt NLL" : f.long_32k_status === "verified" ? "Short and 32K NLL" : "Short NLL only";
-        facts.push(`${q.passed}/${q.total} tasks${q.has_footnote ? " (reviewed)" : ""} · ${recall} · ${coverage}`);
-        link(receiptUrl(run, "entry.json", "precision"), "Tag evidence");
+        link(receiptUrl(run, "entry.json", "checkpoint_use"), "Tag evidence");
         if (run.precision_source?.startsWith("https://")) link(run.precision_source, "Supporting source");
         else if (run.source_url?.startsWith("https://")) link(run.source_url, "Run source");
+      } else if (kind === "incomplete") {
+        coverageFacts(run, facts, link);
+      } else if (kind === "lossy") {
+        const worst = Math.max(f.short_delta_nll ?? -Infinity, f.long_32k_delta_nll ?? -Infinity);
+        facts.push(`${run.badges.lossy === "red" ? "Red" : "Yellow"} warning · Largest increase ${fmtSigned(worst, 4)} nats per token`);
       } else {
         facts.push([context, label].filter(Boolean).join(" · "));
       }
-      if (kind === "nll") {
+      if (kind === "nll" || kind === "lossy") {
         for (const [name, key, points] of [["Short", "short", sub.fidelity_short], ["32K", "long_32k", sub.fidelity_32k]]) {
           const delta = f?.[key + "_delta_nll"];
           const value = delta == null ? (f?.[key + "_nll"] == null ? "unmeasured" : "no reference")
@@ -505,23 +540,26 @@
           facts.push(`${name} · ${value} · ${nllPoints(run, key, points)}`);
         }
         if (f?.long_32k_delta_nll == null || f?.short_delta_nll == null) body.push("A missing comparison gets a fixed allowance of 1.8 out of 4. That tells us nothing about quality on that text.");
-        link(repo + "/blob/main/leaderboard/nll_references.json", "Reference values");
+        link(referenceUrl(run), "Reference values");
       }
       if (kind === "score") facts.push(PILLARS.map(p => `${p.label} ${fmt(run.composite.pillars[p.key], 1)}/${p.max}`).join(" · "));
       if (kind === "quality" && q.has_footnote) facts.push(run.quality_note);
-      if ((isPrecision || kind === "quality") && q.has_footnote) link(receiptUrl(run, "quality_review.json"), "Reviewed checks");
-      link(receiptUrl(run, "result.json", isPrecision ? "appliance" : section), "Run receipt");
+      if (kind === "quality" && q.has_footnote) link(receiptUrl(run, "quality_review.json"), "Reviewed checks");
+      if (kind !== "incomplete") {
+        const target = kind === "native" ? "appliance" : kind === "lossy" ? "fidelity" : section;
+        link(receiptUrl(run, "result.json", target), "Run receipt");
+      }
       if (kind === "history") {
         for (const other of packageHistoryFor(run)) {
           if (other.id !== run.id) link("?run=" + encodeURIComponent(other.id), `${other.engine_display} · ${other.date}`);
         }
       }
     }
-    if (isPrecision) link(repo + "#serving-precision", "Precision rules");
+    if (isBadge) link(repo + "#serving-precision", "Badge rules");
     else if (["quality", "gates", "needles", "nll", "tasks", "recall"].includes(kind)) link(repo + "#reading-quality-and-prompt-nll", "Scoring rules");
     else if (!run || kind === "score") link(repo + "#what-runs", "Benchmark tests");
 
-    $("tagTitle").textContent = isPrecision ? (run ? precisionLabel(run) : label) : title;
+    $("tagTitle").textContent = kind === "lossy" && run ? "Lossy · " + run.badges.lossy + " warning" : title;
     $("tagRun").textContent = run ? `${run.engine_display} · ${run.model_display} · ${run.date}` : "SparkModelBench";
     $("tagBody").innerHTML = body.map(t => `<p>${esc(t)}</p>`).join("") +
       (facts.length ? `<div class="tag-facts">${facts.filter(Boolean).map(t => `<p>${esc(t)}</p>`).join("")}</div>` : "") +
@@ -612,8 +650,10 @@
     return visibleBaseRuns().filter((r) => {
       if (state.tier !== "all" && r.tp_tier !== state.tier) return false;
       if (state.model !== "all" && r.model_family !== state.model) return false;
-      if (state.fidelity === "lossy" && !hasReduction(r)) return false;
-      if (!["all", "lossy"].includes(state.fidelity) && !r.precision_tags.includes(state.fidelity)) return false;
+      const filter = state.fidelity;
+      if (filter === "yellow" || filter === "red") {
+        if (r.badges.lossy !== filter) return false;
+      } else if (filter !== "all" && !r.badges[filter] && !r.precision_flags.includes(filter)) return false;
       if (q) {
         const hay = [
           r.model_family,
@@ -621,10 +661,9 @@
           r.engine_display,
           r.engine_vendor,
           r.precision_short,
-          precisionLabel(r),
+          badgeLabel(r),
           r.precision_detail,
           r.precision.kv,
-          hasReduction(r) ? "lossy" : "",
           r.hardware_short,
           r.memory_range,
           r.appliance?.drafter || "",
@@ -851,7 +890,7 @@
                 <span class="dot-color" style="background:${c}"></span>
                 <span class="engine-name">${esc(r.engine_display)}</span>
                 ${variantTag}
-                ${precisionBadge(r)}
+                ${runBadges(r)}
                 ${r.engine_vendor === "Enntity" ? pill(r, "vendor", "Enntity", "badge badge-enntity") : ""}
               </div>
               <div class="model-sub">
@@ -1209,7 +1248,7 @@
             ? `<br><span style='color:var(--text-muted)'>Wall ${fmt(sub.c4_wall, 1)}/17 · Complete ${fmt(sub.c4_complete, 1)}/3</span>`
             : `<br><span style='color:var(--text-muted)'>Wall ${fmt(sub.c4_wall, 1)}/14 · Gap ${fmt(sub.c4_gap, 1)}/3 · Complete ${fmt(sub.c4_complete, 1)}/3</span>`;
         }
-        const tip = `<strong>${esc(r.engine_display)}</strong> (${precisionLabel(r)})<br>${p.label}: <span class='mono'>${fmt(val, 1)} / ${p.max}</span>${detail}<br>Total SparkIndex: <span class='mono'>${fmt(r.composite.total, 1)}</span>`;
+        const tip = `<strong>${esc(r.engine_display)}</strong>${badgeLabel(r) ? " · " + esc(badgeLabel(r)) : ""}<br>${p.label}: <span class='mono'>${fmt(val, 1)} / ${p.max}</span>${detail}<br>Total SparkIndex: <span class='mono'>${fmt(r.composite.total, 1)}</span>`;
         svg += `<rect class="chart-hit" data-tip="${esc(tip)}" x="${cursorX.toFixed(1)}" y="${y0 + 7}" width="${Math.max(1.5, segW - 1.5).toFixed(1)}" height="16" rx="3" fill="${p.color}" opacity="0.92" />`;
         cursorX += segW;
       });
@@ -1324,7 +1363,7 @@
       const d = pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
       svg += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" opacity="0.92" />`;
       pts.forEach((p) => {
-        const tip = `<strong>${esc(r.engine_display)}</strong> (${precisionLabel(r)})<br>${p.label}: <span class='mono'>${fmt(p.v, 1)} ${cfg.unit}</span>`;
+        const tip = `<strong>${esc(r.engine_display)}</strong>${badgeLabel(r) ? " · " + esc(badgeLabel(r)) : ""}<br>${p.label}: <span class='mono'>${fmt(p.v, 1)} ${cfg.unit}</span>`;
         svg += `<circle class="chart-hit" data-tip="${esc(tip)}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.2" fill="${c}" stroke="var(--bg-elevated-solid)" stroke-width="2" />`;
       });
     });
@@ -1406,7 +1445,7 @@
       ${renderRingSvg(r.composite.total, colorFor(r), 74)}
       <div style="display:flex;flex-direction:column;gap:9px">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          ${precisionBadge(r, true)}
+          ${runBadges(r)}
           ${m.cold_cache_verified ? pill(r, "cold", "Cold Cache ✓", "badge-verified-sm") : ""}
         </div>
         <div class="pillar-list">
@@ -1425,10 +1464,12 @@
       </div>
     </div>`);
 
-    if (r.precision_note || r.precision_source) {
+    {
       const source = r.precision_source?.startsWith("https://")
         ? ` <a href="${esc(r.precision_source)}" target="_blank" rel="noopener">Precision evidence</a>` : "";
-      sections.push(`<div class="note-box">${esc(r.precision_note || "")}${source}</div>`);
+      sections.push(`<div class="note-box"><strong>Serving precision</strong> · ${esc(r.precision_detail)}
+        ${r.precision_note ? "<div>" + esc(r.precision_note) + "</div>" : ""}
+        <a href="${receiptUrl(r, "entry.json", "precision")}" target="_blank" rel="noopener">Reviewed configuration</a>${source}</div>`);
     }
 
     if (r.notes || r.quality_note) {
@@ -1472,7 +1513,7 @@
                   : pill(pr, "history", isThis ? "Viewing" : "Historical", `badge ${isThis ? "badge-history" : "badge-archived"}`);
                 return `<tr class="history-row-clickable ${isThis ? "history-row-current" : ""}" data-open-run="${esc(pr.id)}">
                   <td class="mono">${esc(pr.date)}</td>
-                  <td>${esc(pr.engine_display)} ${precisionBadge(pr)}</td>
+                  <td>${esc(pr.engine_display)} ${runBadges(pr)}</td>
                   <td class="num mono">${fmt(pr.composite?.total, 1)}</td>
                   <td class="num">${pr.metrics.quality.passed}/${pr.metrics.quality.total}</td>
                   <td class="num">${fmt(pr.metrics.decode.code?.tokens_s, 1)}</td>
@@ -1820,7 +1861,7 @@
     });
 
     try {
-      const res = await fetch("data/leaderboard.json?v=7", { cache: "no-cache" });
+      const res = await fetch("data/leaderboard.json?v=8", { cache: "no-cache" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       state.data = await res.json();
       assignColors(state.data.runs);

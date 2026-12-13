@@ -6,7 +6,7 @@
 
 # SparkModelBench
 
-**[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)** · [What do the precision tags mean?](#serving-precision) · [How is quality scored?](#reading-quality-and-prompt-nll)
+**[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)** · [What do the badges mean?](#serving-precision) · [How is quality scored?](#reading-quality-and-prompt-nll)
 
 **SparkModelBench runs Alex Ellis’s RigMark and RigMark Quality with the settings we use to compare Spark inference servers.** Alex Ellis and OpenFaaS Ltd publish both projects under the MIT license. The serving prompts, decode and prefill measurements, quality tasks, tools, graders and upstream receipts come from their work. [RigMark](https://github.com/alexellis/rigmark) · [RigMark Quality](https://github.com/alexellis/rigmark-quality)
 
@@ -52,41 +52,42 @@ The interactive leaderboard at [enntity.github.io/sparkmodelbench](https://ennti
 
 ## Serving precision
 
-Select a tag on the board to see why it applies, how the run did and the links to its evidence. The **target** is the model that chooses the final words. **KV** is its working memory of earlier text. Using fewer digits for either can save time or memory and sometimes changes the answer. The tag itself has no effect on the score.
+Select a badge for its meaning and the evidence behind that run. Badges can appear together and add no points. The same rules apply to every publisher, including Enntity, for both current and historical runs.
 
-**Lossy** means that a conversion or approximation can discard information from the model's native target or its full-precision attention cache. A tag describes where precision changes. It says nothing by itself about how many tasks passed, whether any outputs changed or how large the effect was.
-
-The board shows independent target and KV tags. The same rules apply to Enntity, community submissions, current versions and history. The builder derives the tags from reviewed facts in each `entry.json`.
-
-| Tag | Rule |
+| Badge | What it tells you |
 |---|---|
-| Native | The model creator's native release runs at its specified target precision, with BF16, FP16 or bit-exact KV. Native mixed-precision layers count as shipped. This label makes no claim of bit-identical generation. |
-| Reduced target | The served target uses a quantized derivative, a precision-changing overlay or an additional approximation in prefill, verification or decode. Include experts, dense and shared layers, attention projections, recurrent state, routing, indexers and the output head. Count the change whether it happened offline, at load or during inference. |
-| Reduced KV | **FP8 alone qualifies.** So do INT8, INT4, NVFP4, BF12 and other lossy target caches, even when only some layers use them. Bit-exact packing of BF16 or FP16 values preserves full precision. |
-| Unknown | The serving evidence does not establish a format or target path. Show any known reduction alongside the unknown. A default setting without a resolved dtype is insufficient. |
+| 🟢 **Native** | The engine preserves the precision of the model file supplied by its provider. That file may already be quantized. Green says nothing about the quality of the quantization or the answers. |
+| 🟡 **Lossy** | The largest increase in prompt NLL is **above +0.015 and at most +0.050** nats per token. |
+| 🔴 **Lossy** | The largest increase is **above +0.050** nats per token. |
+| **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. Open the badge for the missing evidence and receipts. |
 
-Use the original model release as the baseline. An unaltered derivative can still differ from that release. For example, Baidu's native mixed ERNIE release and Qwen's native FP8 release retain their original target precision when served unchanged. NVIDIA FP4-Local conversions of GLM and Qwen, Kindling EXLR8, GGUF weight conversions and Enntity GPTQ overlays all count as reduced targets, even when loaded unchanged. A storage container alone establishes no reduction. Calibration describes how a conversion was made. There is no bit-width cutoff or calibration exemption.
+**Native** uses the specific checkpoint as its baseline. The target is the model that chooses the final words. The KV cache is its working memory of earlier text. Serving a provider’s three-bit or FP4 model unchanged can qualify. A precision-changing overlay, a local conversion, extra approximations in reading, verification or generation, or a reduced target cache such as FP8 rules out Native. Reversible packing and a draft fully checked by the unchanged target preserve eligibility. Missing evidence earns no Native badge.
 
-- On GLM-5.3-Flash, PlusTen, eugr vLLM and SparkGLM all use FP4-Local and FP8 KV. SparkGLM also uses FP4 KDA and shared-expert decode. All three show both reductions.
-- On ERNIE-5.5-Flash, PlusTen and spark-ernie55 both use unchanged Baidu weights and FP8 KV. Both show reduced KV.
-- SparkQwen 0.9.2 uses FP8 mHC decode and reduced mHC and QSA prefill. The prefill shadow counts as target computation. The persistent decode cache remains BF16. A verified exact refinement and a draft that the target fully verifies add no reduction of their own.
-- Kindling gr8 on Qwen3.8-Flash-Next uses EXLR8 with BF16 target KV in [1.2.0](https://github.com/kindlingai/gr8/blob/v1.2.0/engine/runtime/qw38_step.cuh#L820) and [1.8.0](https://github.com/kindlingai/gr8/blob/v1.8.0/engine/runtime/qw38_step.cuh#L1002). Tessera with the same bit300 manifest uses FP8 KV. The GLM gr8 run uses INT4 KV. Check each measured recipe independently.
+**Lossy** means the server predicted a fixed text less well than the [historical reference](leaderboard/nll_references.json) by more than the scoring tolerance. Compare the short and 32K results to their own references. Use the largest available signed difference, with the published four-decimal inputs. At +0.015 there is no warning. At +0.050 the warning is yellow. A lower NLL never triggers a warning or cancels an increase on the other test. An incomplete run can still show a warning for a measured result. A model served exactly as shipped can earn both Native and Lossy. The test cannot isolate the cause, guarantee answer quality or verify every generation shortcut. Some references include the run itself. The NLL details disclose this.
+
+**Incomplete** covers missing, capped, skipped or unsupported NLL measurements, missing comparisons and invalid token probabilities. For prefill, check 8K, 32K, 64K, 128K and 256K wherever the input plus eight output tokens fits the recorded context limit. Require cold and immediate replay timings, three pairs per depth and explicit zero reused input tokens for every cold read. A context-limit exclusion is automatic. A server error, an unsupported endpoint or absent cache counters leave a gap. A slow replay with valid evidence counts as measured. The 256K coverage check does not change the scored 8K–128K range.
+
+The [Qwen3.8-Flash-Next runs](https://enntity.github.io/sparkmodelbench/?model=Qwen3.8-Flash-Next) illustrate the distinction. PlusTen 1.6.14 serves the NVIDIA FP4-Local checkpoint as supplied. SparkQwen 0.9.2 uses additional FP8 and MXFP8 calculations. Both retain BF16 decode KV. Kindling gr8 1.2 has BF16 target KV and [converts dense projections at load](https://github.com/kindlingai/gr8/blob/v1.2.0/engine/runtime/qw38_step.cuh#L989-L996). Its [32K prompt scoring limit](leaderboard/runs/qwen38-flash-next-kindlingai-gr8-v120/result.json#L597) and unverified cold reads explain Incomplete. Its 24/24 retrieval result stands independently.
 
 ### Submitting and reviewing precision
 
-Include these fields in `entry.json` alongside the run metadata. This example describes native mixed weights and FP8 KV.
+Supply these fields in `entry.json`. This example describes a provider-supplied quant served unchanged.
 
 ```json
 {
-  "precision": {"target": "native", "kv": "fp8"},
-  "precision_short": "Baidu FP8 + MXFP4 as shipped · FP8 KV",
-  "precision_detail": "Baidu Preview checkpoint unchanged · FP8 KV"
+  "checkpoint_use": "as_shipped",
+  "precision": {"target": "reduced", "kv": "bf16"},
+  "precision_short": "NVIDIA FP4-Local · BF16 KV",
+  "precision_detail": "NVIDIA FP4-Local as shipped · BF16 KV"
 }
 ```
 
-Use `native`, `reduced` or `unknown` for the target. For KV use `bf16`, `fp16`, `exact`, `fp8`, `int8`, `int4`, `bf12`, `nvfp4`, `other-reduced` or `unknown`. For mixed caches record the reduced component and spell out the mix in the detail. Explain exact packing and any difference between the logprob and generation paths.
+- Set `checkpoint_use` to `as_shipped`, `modified` or `unknown` for the engine's treatment of the supplied target. Check the revision, stored formats, launch settings, prefill, verification and decode paths, including routing, recurrent state, attention, experts and the output head. Record differences between prompt scoring and generation.
+- Keep `precision.target` relative to the **original model release** for configuration filters. Use `native`, `reduced` or `unknown`. NVIDIA FP4-Local conversions, GGUF quantizations and EXLR8 derivatives count as reduced relative to the original release even when served unchanged. Calibration describes the method.
+- Record the persistent target cache separately in `precision.kv`. Use `bf16`, `fp16` or `exact` for full or bit-exact values. Use `bf12`, `fp8`, `int8`, `int4`, `nvfp4` or `other-reduced` for a reduction in any layer. Use `unknown` when an automatic setting cannot be resolved. Explain mixes and exact packing in the detail.
+- Preserve `result.json`. Explain corrections in `precision_note` and link the source in `precision_source`. Reviewers check those claims against the receipt and versioned recipe. The builder computes all badges after scoring. Run `python3 -m unittest test_protocol.py` and `python3 leaderboard/build.py --check`.
 
-At review, compare the model and revision, quantisation, cache dtype and launch settings in the receipt with the pinned recipe or source. Record any correction or resolution of ambiguous metadata in `precision_note` and link the evidence in `precision_source` when public. Preserve the original `result.json`. Run `python3 -m unittest test_protocol.py` and `python3 leaderboard/build.py --check`. Reviewers check the evidence, since validation cannot inspect the running engine.
+Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badges.incomplete` (evidence gaps or null). Configuration filters use `precision_flags`. These fields replace the previous `precision_tags` list.
 
 ## Reading quality and prompt NLL
 

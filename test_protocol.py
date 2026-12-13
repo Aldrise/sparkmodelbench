@@ -374,7 +374,7 @@ class ProtocolTest(unittest.TestCase):
 class PrecisionPolicyTest(unittest.TestCase):
     def test_precision_contradictions_need_evidence(self):
         from leaderboard import policy
-        entry = {"precision": {"target": "native", "kv": "bf16"}}
+        entry = {"checkpoint_use": "as_shipped", "precision": {"target": "native", "kv": "bf16"}}
         for dtype in ("fp8_g128", "FP8 target KV, BF16 MTP head KV", "int4/fp8", "q8_0"):
             with self.assertRaises(ValueError):
                 policy.check_precision_evidence(entry, {"kv_cache_dtype": dtype})
@@ -387,17 +387,17 @@ class PrecisionPolicyTest(unittest.TestCase):
     def test_all_precision_combinations(self):
         from leaderboard import policy
         for kv in ('fp8', 'int4', 'nvfp4', 'bf12', 'int8', 'other-reduced'):
-            self.assertEqual(policy.precision_tags(dict(target='native', kv=kv)), ['kv'])
-            self.assertEqual(policy.precision_tags(dict(target='reduced', kv=kv)), ['target', 'kv'])
+            self.assertEqual(policy.precision_flags(dict(target='native', kv=kv)), ['kv'])
+            self.assertEqual(policy.precision_flags(dict(target='reduced', kv=kv)), ['target', 'kv'])
         for kv in ('bf16', 'fp16', 'exact'):
-            self.assertEqual(policy.precision_tags(dict(target='native', kv=kv)), ['native'])
-            self.assertEqual(policy.precision_tags(dict(target='reduced', kv=kv)), ['target'])
-        self.assertEqual(policy.precision_tags(dict(target='native', kv='unknown')), ['unknown'])
-        self.assertEqual(policy.precision_tags(dict(target='reduced', kv='unknown')), ['target','unknown'])
-        self.assertEqual(policy.precision_tags(dict(target='unknown', kv='fp8')), ['kv','unknown'])
+            self.assertEqual(policy.precision_flags(dict(target='native', kv=kv)), [])
+            self.assertEqual(policy.precision_flags(dict(target='reduced', kv=kv)), ['target'])
+        self.assertEqual(policy.precision_flags(dict(target='native', kv='unknown')), ['unknown'])
+        self.assertEqual(policy.precision_flags(dict(target='reduced', kv='unknown')), ['target','unknown'])
+        self.assertEqual(policy.precision_flags(dict(target='unknown', kv='fp8')), ['kv','unknown'])
         for x in ({}, {'kv':'auto','target':'native'}, {'kv':'fp8','target':'calibrated'}, None):
             with self.assertRaises(ValueError):
-                policy.precision_tags(x)
+                policy.precision_flags(x)
 
     def test_issue_88_and_controls(self):
         from leaderboard import build as lb
@@ -410,8 +410,8 @@ class PrecisionPolicyTest(unittest.TestCase):
             'ernie55-flash-plusten-v1419-zgx': ['kv'],
             'qwen38-flash-next-sparkqwen-v092': ['target'],
             'qwen4-35b-a3b-sparkqwen-spark-093': ['target'],
-            'qwen4-35b-a3b-sparkqwen-strict-093': ['native'],
-            'qwen4-35b-a3b-vade-v0210': ['native'],
+            'qwen4-35b-a3b-sparkqwen-strict-093': [],
+            'qwen4-35b-a3b-vade-v0210': [],
             'qwen38-flash-next-kindlingai-gr8-v120': ['target'],
             'qwen38-flash-next-kindlingai-gr8-v180-bit300': ['target'],
             'qwen38-flash-next-kindlingai-tessera-v0610-bit300': ['target','kv'],
@@ -422,7 +422,72 @@ class PrecisionPolicyTest(unittest.TestCase):
             with self.subTest(slug=slug):
                 r, errors = lb.load_and_validate_run(lb.RUNS_DIR / slug)
                 self.assertEqual(errors, [])
-                self.assertEqual(r['precision_tags'], expected)
+                self.assertEqual(r['precision_flags'], expected)
+
+    def test_independent_badges(self):
+        from leaderboard import policy
+        f = dict(supported=True, short_nll=1, long_32k_nll=1, long_32k_delta_nll=-0.5)
+        run = dict(checkpoint_use="as_shipped", precision=dict(target="reduced", kv="bf16"),
+                   metrics=dict(fidelity=f))
+        for delta, level in [(-0.25, None), (0.015, None), (0.0151, "yellow"),
+                             (0.05, "yellow"), (0.0501, "red")]:
+            f["short_delta_nll"] = delta
+            self.assertEqual(policy.run_badges(run, {}),
+                             dict(native=True, lossy=level, incomplete=None))
+        f.update(short_delta_nll=-0.09, long_32k_delta_nll=0.07)
+        self.assertEqual(policy.run_badges(run, {})["lossy"], "red")
+        f["short_delta_nll"] = None
+        self.assertEqual(policy.run_badges(run, {"Missing": [8192]}),
+                         dict(native=True, lossy="red", incomplete={
+                             "short": "no reference", "prefill": {"Missing": [8192]}}))
+        f["long_32k_non_finite"] = 1
+        self.assertIn("long_32k", policy.run_badges(run, {})["incomplete"])
+        for use, kv in [("as_shipped", "fp8"), ("as_shipped", "unknown"),
+                        ("modified", "bf16"), ("unknown", "fp16")]:
+            run.update(checkpoint_use=use, precision=dict(target="native", kv=kv))
+            self.assertFalse(policy.run_badges(run, {})["native"])
+        for missing in (None, {"supported": False}):
+            run["metrics"]["fidelity"] = missing
+            result = policy.run_badges(run, {})
+            self.assertEqual(set(result["incomplete"]), {"short", "long_32k"})
+            self.assertIsNone(result["lossy"])
+
+    def test_prefill_coverage(self):
+        from leaderboard.policy import prefill_gaps
+        cold = dict(ttft_s=0.25, tokens_s=3000, cached_tokens=[0, 0, 0])
+        replay = dict(cold, cached_tokens=[8192, 8192, 8192])
+        lane = {"8192": dict(cold=cold, warm_replay=replay), "32768": {"skip": "context limit"}}
+        self.assertEqual(prefill_gaps(lane, 32768 + 7), {})
+        self.assertEqual(list(prefill_gaps(lane, 32768 + 8).values()), [[32768]])
+        self.assertTrue(prefill_gaps({}, 8192 + 8))
+        for counts in ([0, None, 0], [0, 0, 1], [0], [], [False, False, False]):
+            bad = {"8192": dict(cold=dict(cold, cached_tokens=counts), warm_replay=replay)}
+            self.assertTrue(prefill_gaps(bad, 32768))
+        for bad in ({}, dict(replay, ttft_s=None), dict(replay, tokens_s=0),
+                    dict(replay, cached_tokens=[0, 0])):
+            self.assertTrue(prefill_gaps({"8192": dict(cold=cold, warm_replay=bad)}, 32768))
+
+    def test_serving_badge_examples(self):
+        from leaderboard import build as lb
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(dir=lb.ROOT) as tmp:
+            path = Path(tmp) / "board.json"
+            with patch.object(lb, "OUT_PATH", path):
+                self.assertEqual(lb.build(), 0)
+            by_id = {r["id"]: r for r in json.loads(path.read_text())["runs"]}
+        for slug, native, incomplete in [
+            ("sparkqwen-v092", False, False),
+            ("plusten-v1614-zgx", True, False),
+            ("mia-vllm-v030", True, False),
+            ("kindlingai-gr8-v120", False, True),
+            ("nvidia-fp4local-eugr-vllm-b12x", False, True),
+        ]:
+            badges = by_id["qwen38-flash-next-" + slug]["badges"]
+            self.assertIs(badges["native"], native, slug)
+            self.assertEqual(bool(badges["incomplete"]), incomplete, slug)
+            self.assertIsNone(badges["lossy"], slug)
+        gaps = by_id["qwen38-flash-next-kindlingai-gr8-v120"]["badges"]["incomplete"]
+        self.assertEqual(set(gaps), {"long_32k", "prefill"})
 
     def test_receipt_links(self):
         from leaderboard import build as lb
@@ -460,7 +525,7 @@ class PrecisionPolicyTest(unittest.TestCase):
         self.assertTrue(before['c4_always_thinking'])
         for r in rows:
             r['precision'] = dict(target='reduced', kv='fp8')
-            r['precision_tags'] = ['target', 'kv']
+            r['precision_flags'] = ['target', 'kv']
             r['engine_vendor'] = 'Different'
             r['provenance'] = 'community'
         self.assertEqual(lb.policy.references(rows), refs)
