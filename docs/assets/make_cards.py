@@ -750,7 +750,7 @@ def render_html(variant, summary, logo_data_uri):
             <span class="fid-badge fid-native">Native</span>
             <span class="fid-badge fid-yellow">! Lossy</span>
             <span class="fid-badge fid-red">!! Lossy</span>
-            <span class="fid-badge">Incomplete</span>
+            {(SITE_ASSETS / "incomplete.svg").read_text()}
             <span class="fid-note">· Run receipts</span>
           </div>
         </div>

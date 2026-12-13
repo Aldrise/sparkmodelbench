@@ -59,7 +59,7 @@ Select a badge for its meaning and the evidence behind that run. Badges can appe
 | 🟢 **Native** | The engine preserves the precision of the model file supplied by its provider. That file may already be quantized. Green says nothing about the quality of the quantization or the answers. |
 | 🟡 **Lossy** | The largest increase in prompt NLL is **above +0.015 and at most +0.050** nats per token. |
 | 🔴 **Lossy** | The largest increase is **above +0.050** nats per token. |
-| **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. Open the badge for the missing evidence and receipts. |
+| ![Dashed question mark](site/assets/incomplete.svg) **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. Select the question mark for the missing evidence and receipts. |
 
 **Native** uses the specific checkpoint as its baseline. The target is the model that chooses the final words. The KV cache is its working memory of earlier text. Serving a provider’s three-bit or FP4 model unchanged can qualify. A precision-changing overlay, a local conversion, extra approximations in reading, verification or generation, or a reduced target cache such as FP8 rules out Native. Reversible packing and a draft fully checked by the unchanged target preserve eligibility. Missing evidence earns no Native badge.
 

@@ -426,8 +426,9 @@
     const id = run ? ` data-run-id="${esc(run.id)}"` : "";
     const title = tip ? ` title="${esc(tip)}"` : "";
     const name = `Explain ${label}${context ? " · " + context : ""}${run ? " for " + run.engine_display : ""}`;
+    const content = kind === "incomplete" ? '<span class="incomplete-icon" aria-hidden="true"></span>' : esc(label);
     return `<button type="button" class="${classes}" data-explain="${kind}"${id}${title}
-      data-context="${esc(context)}" aria-haspopup="dialog" aria-label="${esc(name)}">${esc(label)}</button>`;
+      data-context="${esc(context)}" aria-haspopup="dialog" aria-label="${esc(name)}">${content}</button>`;
   }
 
   function runBadges(run) {
@@ -435,7 +436,7 @@
     return [
       native ? pill(run, "native", "Native", "fid-badge fid-native", "Provider precision preserved") : "",
       lossy ? pill(run, "lossy", "Lossy", "fid-badge fid-" + lossy, "Higher prompt NLL", lossy + " warning") : "",
-      incomplete ? pill(run, "incomplete", "Incomplete", "fid-badge fid-incomplete", "See missing evidence") : "",
+      incomplete ? pill(run, "incomplete", "Incomplete", "fid-badge fid-incomplete", "Incomplete · Show missing evidence") : "",
     ].join(" ");
   }
 
