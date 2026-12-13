@@ -85,10 +85,16 @@ def load_summary():
             "tier_rank": tier_order.get(top["tp_tier"], 99),
         })
     leaders.sort(key=lambda x: (x["tier_rank"], -x["score"], x["family"]))
+    featured = [x for x in leaders if x["count"] >= 2]
+    if len(featured) < 7:
+        featured += [x for x in leaders if x["count"] < 2][: 7 - len(featured)]
+    featured = featured[:7]
+    hidden_count = len(leaders) - len(featured)
     return {
         "run_count": data["run_count"],
         "model_count": len(by_family),
-        "leaders": leaders,
+        "leaders": featured,
+        "hidden_count": hidden_count,
     }
 
 
@@ -101,7 +107,7 @@ def build_rows_html(leaders, compact=False):
         )
         tp_cls = "tp1" if item["is_tp1"] else "tp2"
         engine_label = item["engine"].replace(" (8x262k)", "").replace(" (27b-max)", "").replace(" (Spark)", "")
-        cnt = f'{item["count"]} engines'
+        cnt = f'{item["count"]} engine' if item["count"] == 1 else f'{item["count"]} engines'
         rows.append(
             f'<div class="lb-row">'
             f'  <div class="lb-left">'
@@ -112,7 +118,7 @@ def build_rows_html(leaders, compact=False):
             f'    <div class="lb-sub">'
             f'      <span class="lb-eng">{html.escape(engine_label)}</span>'
             f'      <span class="lb-sep">·</span>'
-            f'      <span>{cnt}</span>'
+            f'      <span class="lb-cnt">{cnt}</span>'
             f'    </div>'
             f'  </div>'
             f'  <div class="lb-right">'
@@ -139,39 +145,57 @@ def render_html(variant, summary, logo_data_uri):
         for _, label, pts, color in PILLARS
     )
 
-    # Layout tuning per aspect ratio
+    # Layout tuning per aspect ratio (fit up to 7 featured rows cleanly)
+    n_rows = len(summary["leaders"])
+    dense_hud = n_rows >= 7
     if is_banner:
-        frame_pad = "22px 34px 18px"
+        frame_pad = "20px 34px 16px"
         grid_cols = "1.06fr 0.94fr"
         col_gap = "38px"
         title_size = "78px"
         sub_size = "20.5px"
         logo_h = "46px"
         hero_gap = "17px"
-        row_pad = "11px 15px"
-        fam_size = "17.5px"
-        sub_row_size = "12.5px"
-        bar_w = "154px"
-        score_size = "18.5px"
+        row_pad = "7px 15px" if dense_hud else "11px 15px"
+        fam_size = "15.5px" if dense_hud else "17.5px"
+        sub_row_size = "11.5px" if dense_hud else "12.5px"
+        bar_w = "150px" if dense_hud else "154px"
+        score_size = "16.5px" if dense_hud else "18.5px"
+        score_pad = "3px 8px" if dense_hud else "4px 8px"
+        hud_head_pad = "10px 15px" if dense_hud else "13px 16px"
+        hud_foot_pad = "8px 15px" if dense_hud else "9px 15px"
         chip_size = "12.5px"
         chip_pad = "6px 11px"
         footer_size = "14px"
     else:
-        frame_pad = "26px 34px 22px"
+        frame_pad = "24px 32px 20px"
         grid_cols = "1.02fr 0.98fr"
-        col_gap = "30px"
+        col_gap = "28px"
         title_size = "62px"
         sub_size = "18px"
         logo_h = "44px"
         hero_gap = "20px"
-        row_pad = "13.5px 15px"
-        fam_size = "16.5px"
-        sub_row_size = "12px"
-        bar_w = "118px"
-        score_size = "17.5px"
+        row_pad = "8.5px 14px" if dense_hud else "13.5px 15px"
+        fam_size = "15px" if dense_hud else "16.5px"
+        sub_row_size = "11px" if dense_hud else "12px"
+        bar_w = "110px" if dense_hud else "118px"
+        score_size = "15.5px" if dense_hud else "17.5px"
+        score_pad = "3px 7px" if dense_hud else "4px 8px"
+        hud_head_pad = "10px 14px" if dense_hud else "12px 14px"
+        hud_foot_pad = "8px 14px" if dense_hud else "9px 15px"
         chip_size = "11.5px"
         chip_pad = "5.5px 9px"
         footer_size = "13.5px"
+    hidden_note = (
+        f'+{summary["hidden_count"]} more models on site · '
+        if summary.get("hidden_count", 0) > 0
+        else ""
+    )
+    foot_copy = (
+        f'{hidden_note}Per-model normalized serving · absolute quality &amp; ΔNLL'
+        if is_banner
+        else f'{hidden_note}Normalized serving · absolute quality &amp; ΔNLL'
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -499,7 +523,7 @@ def render_html(variant, summary, logo_data_uri):
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: {13 if is_banner else 12}px {16 if is_banner else 14}px;
+    padding: {hud_head_pad};
     background: rgba(18, 26, 44, 0.88);
     border-bottom: 1px solid rgba(148, 163, 184, 0.16);
   }}
@@ -554,8 +578,9 @@ def render_html(variant, summary, logo_data_uri):
   .lb-left {{
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: {1 if dense_hud else 3}px;
     min-width: 0;
+    flex: 1;
   }}
   .lb-fam-line {{
     display: flex;
@@ -591,13 +616,23 @@ def render_html(variant, summary, logo_data_uri):
   .lb-sub {{
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     font-family: "JetBrains Mono", monospace;
     font-size: {sub_row_size};
     color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
   }}
-  .lb-eng {{ color: #cbd5e1; font-weight: 600; }}
-  .lb-sep {{ color: #475569; }}
+  .lb-eng {{
+    color: #cbd5e1;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }}
+  .lb-sep {{ color: #475569; flex-shrink: 0; }}
+  .lb-cnt {{ flex-shrink: 0; }}
 
   .lb-right {{
     display: flex;
@@ -630,10 +665,10 @@ def render_html(variant, summary, logo_data_uri):
     font-family: "JetBrains Mono", monospace;
     font-size: {score_size};
     font-weight: 700;
-    min-width: {58 if is_banner else 52}px;
+    min-width: {52 if is_banner else 46}px;
     text-align: center;
-    padding: 4px 8px;
-    border-radius: 8px;
+    padding: {score_pad};
+    border-radius: 7px;
     background: linear-gradient(135deg, rgba(255, 159, 28, 0.20), rgba(0, 229, 255, 0.16));
     border: 1px solid rgba(255, 159, 28, 0.50);
     color: #ffb74d;
@@ -644,7 +679,7 @@ def render_html(variant, summary, logo_data_uri):
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 9px 15px;
+    padding: {hud_foot_pad};
     background: rgba(18, 26, 44, 0.72);
     border-top: 1px solid rgba(148, 163, 184, 0.14);
     font-family: "JetBrains Mono", monospace;
@@ -740,8 +775,8 @@ def render_html(variant, summary, logo_data_uri):
             {rows_html}
           </div>
           <div class="hud-foot">
-            <span>Per-model normalized serving · absolute quality &amp; ΔNLL</span>
-            <span><strong>SparkIndex</strong> / 100</span>
+            <span>{foot_copy}</span>
+            <span style="white-space:nowrap"><strong>SparkIndex</strong> / 100</span>
           </div>
         </div>
       </div>
