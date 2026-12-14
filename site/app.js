@@ -23,29 +23,20 @@
     return labels.join(" · ");
   }
 
-  const TIER_DESCRIPTIONS = {
-    "tp2-256gb": "2× NVIDIA DGX Spark · Dual-Rail ConnectX-7 RoCE v2 · Requires TP=2",
-    "tp1-128gb": "1× NVIDIA DGX Spark · Single-Node Unified Memory · Runs at TP=1",
-  };
+  const ROW_LIMIT = 5;
+  const compactScreen = window.matchMedia("(max-width: 760px)");
+  const naturalOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
   const BASE_TITLE = "SparkModelBench · Enntity Labs Inference Leaderboard";
   const MEDALS = { 1: "Gold", 2: "Silver", 3: "Bronze" };
   const VALID_FIDELITIES = new Set(["all", "native", "lossy", "yellow", "red", "incomplete", "target", "kv", "unknown"]);
   const VALID_CHART_MODES = new Set(["composite", "decode", "prefill", "concurrency", "c4"]);
-  const VALID_SORT_KEYS = new Set([
-    "composite",
-    "engine",
-    "quality",
-    "needles",
-    "fidelity_nll",
-    "c4_wall",
-    "decode_code",
-    "decode_prose",
-    "decode_structured",
-    "prefill_32k",
-    "replay_32k",
-    "c8_agg",
-  ]);
+  const SORT_LABELS = {
+    composite: "SparkIndex", engine: "Engine", quality: "Quality", needles: "Needles",
+    fidelity_nll: "Prompt NLL", c4_wall: "Staggered C4", decode_code: "Code",
+    decode_prose: "Prose", decode_structured: "Structured", prefill_32k: "Prefill 32K",
+    replay_32k: "Replay 32K", c8_agg: "C8 aggregate",
+  };
   const LOWER_IS_BETTER_SORTS = new Set(["replay_32k", "c4_wall", "engine", "fidelity_nll"]);
 
   const state = {
@@ -59,6 +50,7 @@
     sortDir: "desc",
     showHistory: false,
     activeRunId: null,
+    expandedSections: new Set(),
     openCharts: new Set(),
     chartModeByModel: new Map(),
     colorMap: new Map(),
@@ -74,15 +66,19 @@
     return `${tierId}::${modelFamily}`;
   }
 
-  // Rank current packages once, before any search, filter or display sort.
-  function sparkIndexStandings(runs) {
+  function groupRuns(runs) {
     const groups = new Map();
     for (const run of runs) {
-      if (run.is_current_best === false) continue;
       const key = chartKey(run.tp_tier, run.model_family);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(run);
     }
+    return groups;
+  }
+
+  // Rank current packages once, before any search, filter or display sort.
+  function sparkIndexStandings(runs) {
+    const groups = groupRuns(runs.filter(r => r.is_current_best !== false));
     const standings = new Map();
     for (const group of groups.values()) {
       group.sort((a, b) => b.composite.total - a.composite.total);
@@ -203,7 +199,12 @@
       params.set("dir", "asc");
     }
     if (showHistory) params.set("history", "1");
-    if (chartMode && chartMode !== "composite") {
+    if (model !== "all") {
+      for (const tid of tier === "all" ? tiersForModel(model) : [tier]) {
+        if (state.expandedSections.has(chartKey(tid, model))) params.append("expanded", tid);
+      }
+    }
+    if (chartMode && (chartMode !== "composite" || compactScreen.matches)) {
       params.set("chart", chartMode);
     }
     if (runId) params.set("run", runId);
@@ -286,7 +287,7 @@
     state.showHistory = rawHist === "1" || rawHist === "true" || rawHist === "all";
 
     const rawSort = (params.get("sort") || "").trim().toLowerCase();
-    if (VALID_SORT_KEYS.has(rawSort)) {
+    if (Object.hasOwn(SORT_LABELS, rawSort)) {
       state.sortKey = rawSort;
       state.sortDir = LOWER_IS_BETTER_SORTS.has(rawSort) ? "asc" : "desc";
     }
@@ -303,6 +304,7 @@
     if (matchedRun) {
       state.activeRunId = matchedRun.id;
       if (!rawModel) state.model = matchedRun.model_family;
+      if (matchedRun.is_current_best === false) state.showHistory = true;
     }
 
     // Reconcile tier vs model so a direct ?model= link never lands on an empty screen
@@ -317,7 +319,10 @@
     const rawChart = (params.get("chart") ?? params.get("charts") ?? "").trim().toLowerCase();
     const chartDisabled = rawChart === "0" || rawChart === "false" || rawChart === "off" || rawChart === "none";
     if (state.model !== "all") {
-      if (!chartDisabled) {
+      for (const tid of params.getAll("expanded")) {
+        state.expandedSections.add(chartKey(tid, state.model));
+      }
+      if (!chartDisabled && (rawChart || !compactScreen.matches)) {
         openChartsForModel(state.model, VALID_CHART_MODES.has(rawChart) ? rawChart : null);
       }
     } else if (VALID_CHART_MODES.has(rawChart)) {
@@ -533,8 +538,7 @@
     variant: ["Model variant", "This is the specific version of the model tested in this group. The name carries no score adjustment.", "appliance"],
     vendor: ["Engine publisher", "Enntity makes this engine and maintains the leaderboard. The same scoring and precision rules apply to every publisher.", "appliance"],
     c4: ["Four overlapping requests", "Four long requests start one second apart. We measure how quickly the server handles them and whether it keeps answering as more work arrives. Partial means the round missed a completion check.", "c4"],
-    hardware: ["Hardware group", "TP tells you how many processors share the model. TP=1 uses one processor. TP=2 uses two. Compare results within the same group for a similar hardware budget."],
-    memory: ["Memory estimate", "This is the estimated memory range for the setup, in gigabytes. It helps you judge what may fit on your hardware. It does not affect the score."],
+    hardware: ["Hardware group", "TP tells you how many processors share the model. TP=1 uses one processor. TP=2 uses two. The memory class describes the group. Open a run to see its hardware and estimated memory range."],
     tasks: ["Task quality and completion", "Up to 20 points come from passing the task checks and 5 from completing the requested outputs in the speed tests."],
     recall: ["Recall and prompt NLL", "Finding facts in long text earns up to 12 points. Predicting the words of a fixed text earns up to 4 points each for short and long inputs."],
     prefill: ["Reading and reusing text", "We send the same prompt twice and compare the time to the first token. At 1.0×, both requests took about the same time to start answering. Timing alone cannot tell us whether caching was enabled."],
@@ -731,6 +735,8 @@
     }
 
     const tierItems = [{ id: "all", label: "All Tiers" }, ...state.data.tiers];
+    $("tierSelect").replaceChildren(...tierItems.map(t =>
+      new Option(`${t.label.split(" · ")[0]} (${tierCounts[t.id] || 0})`, t.id, false, t.id === state.tier)));
     tierTabs.innerHTML = tierItems
       .map((t) => {
         const active = t.id === state.tier ? "tier-active" : "";
@@ -743,22 +749,24 @@
 
   function initToolbar() {
     const tierTabs = $("tierTabs");
-    renderTierTabs();
 
-    tierTabs.addEventListener("click", (e) => {
-      const btn = e.target.closest(".tab-btn");
-      if (!btn) return;
-      state.tier = btn.dataset.tier;
-      state.model = "all";
-      renderModelTabs();
-      tierTabs.querySelectorAll(".tab-btn").forEach((b) => {
-        const act = b.dataset.tier === state.tier;
-        b.classList.toggle("tier-active", act);
-        b.setAttribute("aria-selected", String(act));
-      });
+    function selectTier(tier) {
+      state.tier = tier;
+      if (tier !== "all" && !tiersForModel(state.model).includes(tier)) state.model = "all";
+      syncToolbarControls();
       syncUrl(true);
       render();
+    }
+    tierTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest(".tab-btn");
+      if (btn) selectTier(btn.dataset.tier);
     });
+    $("tierSelect").onchange = e => selectTier(e.target.value);
+    $("modelSelect").onchange = e => selectModel(e.target.value);
+    $("sortSelect").replaceChildren(...Object.entries(SORT_LABELS).map(([key, label]) =>
+      new Option("Sort by " + label, key)));
+    $("sortSelect").onchange = e => setSort(e.target.value);
+    $("sortDirection").onclick = () => setSort(state.sortKey);
 
     const histBtn = $("historyToggle");
     if (histBtn) {
@@ -791,12 +799,12 @@
     const modelTabs = $("modelTabs");
     const scoped = visibleBaseRuns().filter((r) => state.tier === "all" || r.tp_tier === state.tier);
     const counts = { all: scoped.length };
-    const order = [];
     for (const r of scoped) {
-      if (!counts[r.model_family]) order.push(r.model_family);
       counts[r.model_family] = (counts[r.model_family] || 0) + 1;
     }
-    const items = ["all", ...order];
+    const items = ["all", ...state.data.model_families.filter(m => counts[m])];
+    $("modelSelect").replaceChildren(...items.map(m =>
+      new Option(`${m === "all" ? "All Models" : m} (${counts[m]})`, m, false, m === state.model)));
     modelTabs.innerHTML = items
       .map((m) => {
         const label = m === "all" ? "All Models" : m;
@@ -809,19 +817,27 @@
 
     modelTabs.onclick = (e) => {
       const btn = e.target.closest(".tab-btn");
-      if (!btn) return;
-      state.model = btn.dataset.model;
-      if (state.model !== "all") {
-        openChartsForModel(state.model, null);
-      }
-      modelTabs.querySelectorAll(".tab-btn").forEach((b) => {
-        const act = b.dataset.model === state.model;
-        b.classList.toggle("active", act);
-        b.setAttribute("aria-selected", String(act));
-      });
-      syncUrl(true);
-      render();
+      if (btn) selectModel(btn.dataset.model);
     };
+  }
+
+  function selectModel(model) {
+    state.model = model;
+    if (model !== "all" && !compactScreen.matches) openChartsForModel(model, null);
+    renderModelTabs();
+    syncUrl(true);
+    render();
+  }
+
+  function setSort(key) {
+    if (state.sortKey === key) {
+      state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
+    } else {
+      state.sortKey = key;
+      state.sortDir = LOWER_IS_BETTER_SORTS.has(key) ? "asc" : "desc";
+    }
+    syncUrl(false);
+    render();
   }
 
   function renderPillarStack(pillars, cls = "mini-stack") {
@@ -853,13 +869,15 @@
     return `<th class="${cls}" data-sort="${key}">${label}${unitHtml} <span class="sort-ind"></span></th>`;
   }
 
-  function renderModelCard(tierId, modelFamily, rawRuns) {
-    const runs = sortRuns(rawRuns);
+  function renderModelCard(tier, modelFamily, runs, visibleRuns) {
+    const tierId = tier.id;
     const ck = chartKey(tierId, modelFamily);
     const chartOpen = state.openCharts.has(ck);
     const chartMode = state.chartModeByModel.get(ck) || "composite";
-    const memRange = runs[0]?.memory_range || "";
-    const hwShort = runs[0]?.hardware_short || "";
+    const expanded = state.expandedSections.has(ck);
+    const tableId = "runs-" + encodeURIComponent(ck);
+    const less = state.sortKey === "composite" && state.sortDir === "desc" ? "top" : "first";
+    const toggleText = expanded ? `Show ${less} ${ROW_LIMIT}` : `Show all ${runs.length}`;
 
     const maxCode = Math.max(...runs.map((r) => r.metrics.decode.code?.tokens_s || 0), 1);
     const maxProse = Math.max(...runs.map((r) => r.metrics.decode.prose?.tokens_s || 0), 1);
@@ -870,7 +888,7 @@
     const bestC4 = Math.min(...runs.map((r) => r.metrics.c4?.median_wall_s ?? Infinity));
     const showBest = runs.length > 1;
 
-    const rowsHtml = runs
+    const rowsHtml = visibleRuns
       .map((r) => {
         const standing = state.standings.get(r.id);
         const m = r.metrics;
@@ -939,59 +957,58 @@
                 ${r.engine_vendor === "Enntity" ? pill(r, "vendor", "Enntity", "badge badge-enntity") : ""}
               </div>
               <div class="model-sub">
-                <span>${esc(r.precision_short)}</span>
-                ${r.context_limit ? `<span>· ${fmtCtx(r.context_limit)}</span>` : ""}
+                <span class="run-precision">${esc(r.precision_short)}${r.context_limit ? ` · <span>${fmtCtx(r.context_limit)}</span>` : ""}</span>
                 ${gateHtml}
                 ${coldHtml}
                 ${histTag}
               </div>
             </div>
           </td>
-          <td class="num">
+          <td class="num" data-label="SparkIndex">
             <div class="metric-cell">
               ${pill(r, "score", fmt(score, 1), `score-pill ${standing?.rank === 1 && standing.count > 1 ? "top-score" : ""}`)}
               ${renderPillarStack(r.composite.pillars)}
             </div>
           </td>
-          <td class="num">
+          <td class="num" data-label="Quality">
             ${pill(r, "quality", qLabel, `badge ${qCls}`)}
             ${q.total_wall_s ? `<div class="metric-sub">${fmt(q.total_wall_s, 1)}s</div>` : ""}
           </td>
-          <td class="num">${ndlHtml}</td>
-          <td class="num">${fidHtml}</td>
-          <td class="num">
+          <td class="num" data-label="Needles">${ndlHtml}</td>
+          <td class="num" data-label="Δ NLL">${fidHtml}</td>
+          <td class="num" data-label="C4">
             <span class="metric-main ${showBest && c4 === bestC4 ? "metric-best" : ""}">${c4 !== null ? `${fmt(c4, 2)}s${c4Inc ? "*" : ""}` : "—"}</span>
             ${m.c4?.max_gap_s != null ? `<div class="metric-sub">gap ${fmt(m.c4.max_gap_s, 2)}s</div>` : c4AlwaysThink && c4 !== null ? `<div class="metric-sub">thinking</div>` : ""}
           </td>
-          <td class="num">
+          <td class="num rate" data-label="Code/s">
             <div class="metric-cell">
               <span class="metric-main ${showBest && code === maxCode ? "metric-best" : ""}">${fmt(code, 1)}</span>
               ${bar(code, maxCode)}
             </div>
           </td>
-          <td class="num">
+          <td class="num rate" data-label="Prose/s">
             <div class="metric-cell">
               <span class="metric-main ${showBest && prose === maxProse ? "metric-best" : ""}">${fmt(prose, 1)}</span>
               ${bar(prose, maxProse)}
             </div>
           </td>
-          <td class="num">
+          <td class="num rate" data-label="Struct/s">
             <div class="metric-cell">
               <span class="metric-main ${showBest && struct === maxStruct ? "metric-best" : ""}">${fmt(struct, 1)}</span>
               ${bar(struct, maxStruct)}
             </div>
           </td>
-          <td class="num">
+          <td class="num rate" data-label="Prefill/s">
             <div class="metric-cell">
               <span class="metric-main ${showBest && p32 === maxP32 ? "metric-best" : ""}">${p32 !== null ? fmtInt(p32) : r.errors?.prefill ? "404*" : "—"}</span>
               ${bar(p32, maxP32)}
             </div>
           </td>
-          <td class="num">
+          <td class="num replay" data-label="Replay 32K">
             <span class="metric-main ${showBest && rep32 === bestRep32 ? "metric-best" : ""}">${rep32 !== null ? `${fmt(rep32, 2)}s` : "—"}</span>
             ${rep32 !== null && repSpd ? `<div class="metric-sub">${repSpd}</div>` : ""}
           </td>
-          <td class="num">
+          <td class="num rate" data-label="C8/s">
             <div class="metric-cell">
               <span class="metric-main ${showBest && c8 === maxC8 ? "metric-best" : ""}">${fmt(c8, 1)}</span>
               ${bar(c8, maxC8)}
@@ -1029,10 +1046,12 @@
       <div class="model-card-header">
         <div class="model-card-title-wrap">
           <h3 class="model-card-title">${esc(modelFamily)}</h3>
-          ${memRange ? pill(null, "memory", memRange, "mem-pill") : ""}
-          ${pill(null, "hardware", hwShort, "mem-pill")}
+          ${pill(null, "hardware", tier.label, `tp-pill ${tierId.startsWith("tp1-") ? "tp1" : ""}`)}
         </div>
         <div class="model-card-actions">
+          ${runs.length > ROW_LIMIT ? `<button class="chart-toggle-btn row-toggle" type="button"
+            data-toggle-rows="${esc(ck)}" aria-expanded="${expanded}" aria-controls="${tableId}"
+            aria-label="${toggleText} runs for ${esc(modelFamily)} · ${esc(tier.label)}">${toggleText}<span aria-hidden="true">${expanded ? "▴" : "▾"}</span></button>` : ""}
           <button class="chart-toggle-btn share-link-btn" data-copy-model="${esc(modelFamily)}" data-copy-tier="${esc(tierId)}" type="button" title="Copy direct link to ${esc(modelFamily)}">
             Link ↗
           </button>
@@ -1043,7 +1062,7 @@
       </div>
       ${chartPanel}
       <div class="table-scroll">
-        <table class="leaderboard-table">
+        <table class="leaderboard-table" id="${tableId}" aria-label="${esc(modelFamily)} · ${esc(tier.label)}">
           <thead>
             <tr>
               <th class="col-rank" aria-label="SparkIndex rank" title="SparkIndex rank within this model and hardware tier">#</th>
@@ -1069,41 +1088,47 @@
 
   function render() {
     const root = $("leaderboardRoot");
+    $("sortSelect").value = state.sortKey;
+    const ascending = state.sortDir === "asc";
+    $("sortDirection").textContent = ascending ? "↑" : "↓";
+    $("sortDirection").setAttribute("aria-label", ascending ? "Sort descending" : "Sort ascending");
     const runs = filteredRuns();
     if (!runs.length) {
       root.innerHTML = `<div class="hud-card empty-state">No benchmark runs match your current filters.</div>`;
       return;
     }
 
-    // Group by tier (preserving tier order from leaderboard.json), then by model_family
-    const tiersToRender = [];
-    for (const tierMeta of state.data.tiers) {
-      const tierRuns = runs.filter((r) => r.tp_tier === tierMeta.id);
-      if (!tierRuns.length) continue;
-      const byModel = new Map();
-      for (const r of tierRuns) {
-        if (!byModel.has(r.model_family)) byModel.set(r.model_family, []);
-        byModel.get(r.model_family).push(r);
+    const groups = groupRuns(runs);
+    const charts = new Map();
+    const families = [];
+    for (const model of state.data.model_families) {
+      const cards = [];
+      for (const tier of state.data.tiers) {
+        const ck = chartKey(tier.id, model);
+        if (!groups.has(ck)) continue;
+        const sorted = sortRuns(groups.get(ck));
+        if (state.activeRunId && sorted.findIndex(r => r.id === state.activeRunId) >= ROW_LIMIT) {
+          state.expandedSections.add(ck);
+        }
+        // Keep charts and rows in sync, but measure best values over the full section.
+        const visible = state.expandedSections.has(ck) ? sorted : sorted.slice(0, ROW_LIMIT);
+        cards.push(renderModelCard(tier, model, sorted, visible));
+        if (state.openCharts.has(ck)) charts.set(ck, visible);
       }
-      tiersToRender.push({ tierMeta, byModel });
+      if (cards.length) families.push(`<div class="model-group">${cards.join("")}</div>`);
     }
+    root.innerHTML = families.join("");
 
-    root.innerHTML = tiersToRender
-      .map(({ tierMeta, byModel }) => {
-        const isTp1 = tierMeta.id.startsWith("tp1");
-        const desc = TIER_DESCRIPTIONS[tierMeta.id] || `Min ${tierMeta.min_memory_gb} GB memory`;
-        const modelsHtml = [...byModel.entries()].map(([mf, mRuns]) => renderModelCard(tierMeta.id, mf, mRuns)).join("");
-        return `<div class="tier-group">
-          <div class="tier-header">
-            <div class="tier-title-wrap">
-              ${pill(null, "hardware", tierMeta.label, `tp-pill ${isTp1 ? "tp1" : ""}`)}
-              <span class="tier-sub">${esc(desc)}</span>
-            </div>
-          </div>
-          ${modelsHtml}
-        </div>`;
-      })
-      .join("");
+    root.querySelectorAll("[data-toggle-rows]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.toggleRows;
+        if (state.expandedSections.has(key)) state.expandedSections.delete(key);
+        else state.expandedSections.add(key);
+        syncUrl(false);
+        render();
+        root.querySelector(`[data-toggle-rows="${CSS.escape(key)}"]`).focus({ preventScroll: true });
+      });
+    });
 
     // Bind row clicks -> drawer
     root.querySelectorAll("tr[data-id]").forEach((tr) => {
@@ -1116,18 +1141,7 @@
 
     // Bind column header sort
     root.querySelectorAll("th.sortable").forEach((th) => {
-      th.addEventListener("click", () => {
-        const key = th.dataset.sort;
-        const lowerIsBetter = LOWER_IS_BETTER_SORTS.has(key);
-        if (state.sortKey === key) {
-          state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
-        } else {
-          state.sortKey = key;
-          state.sortDir = lowerIsBetter ? "asc" : "desc";
-        }
-        syncUrl(false);
-        render();
-      });
+      th.addEventListener("click", () => setSort(th.dataset.sort));
     });
 
     // Bind copy-link buttons on model cards
@@ -1155,22 +1169,16 @@
     });
 
     // Render any open per-model charts
-    for (const { tierMeta, byModel } of tiersToRender) {
-      for (const [mf, mRuns] of byModel.entries()) {
-        const ck = chartKey(tierMeta.id, mf);
-        if (!state.openCharts.has(ck)) continue;
-        const tabWrap = root.querySelector(`[data-chart-tabs="${CSS.escape(ck)}"]`);
-        if (tabWrap) {
-          tabWrap.addEventListener("click", (e) => {
-            const b = e.target.closest(".seg-btn");
-            if (!b) return;
-            state.chartModeByModel.set(ck, b.dataset.mode);
-            if (state.model === mf) syncUrl(false);
-            render();
-          });
-        }
-        drawModelChart(ck, sortRuns(mRuns));
-      }
+    for (const [ck, visible] of charts) {
+      const tabWrap = root.querySelector(`[data-chart-tabs="${CSS.escape(ck)}"]`);
+      tabWrap.addEventListener("click", (e) => {
+        const b = e.target.closest(".seg-btn");
+        if (!b) return;
+        state.chartModeByModel.set(ck, b.dataset.mode);
+        if (state.model !== "all") syncUrl(false);
+        render();
+      });
+      drawModelChart(ck, visible);
     }
   }
 
@@ -1879,6 +1887,7 @@
         state.sortKey = "composite";
         state.sortDir = "desc";
         state.showHistory = false;
+        state.expandedSections.clear();
         state.openCharts.clear();
         state.chartModeByModel.clear();
         closeDrawer(false);
@@ -1907,6 +1916,8 @@
       const res = await fetch("data/leaderboard.json?v=8", { cache: "no-cache" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       state.data = await res.json();
+      state.data.model_families.sort(naturalOrder.compare);
+      state.data.tiers.sort((a, b) => naturalOrder.compare(a.id, b.id));
       state.standings = sparkIndexStandings(state.data.runs);
       assignColors(state.data.runs);
       applyUrlParams();
