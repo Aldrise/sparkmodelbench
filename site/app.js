@@ -45,6 +45,7 @@
     tier: "all",
     model: "all",
     fidelity: "all",
+    hardware: "all",
     search: "",
     sortKey: "composite",
     sortDir: "desc",
@@ -188,6 +189,7 @@
     const params = new URLSearchParams();
     if (tier && tier !== "all") params.set("tier", tier);
     if (model && model !== "all") params.set("model", model);
+    if (state.hardware !== "all") params.set("hardware", state.hardware);
     if (fidelity && fidelity !== "all") params.set("precision", fidelity);
     if (search && search.trim()) params.set("q", search.trim());
     if (sortKey && sortKey !== "composite") {
@@ -255,6 +257,8 @@
   function applyUrlParams() {
     const params = new URLSearchParams(window.location.search);
     state.tier = resolveTier(params.get("tier"));
+    const hardware = params.get("hardware");
+    state.hardware = hardwareOptions().includes(hardware) ? hardware : "all";
     state.model = "all";
     state.search = "";
     state.fidelity = "all";
@@ -336,11 +340,21 @@
     updateDocumentTitle();
   }
 
+  function hardwareName(run) {
+    // TP already describes the system count. Offer each device once across tiers.
+    return run.hardware_group.replace(/^\d+\s*[×x]\s*/i, "");
+  }
+
+  function hardwareOptions() {
+    return [...new Set(state.data.runs.map(hardwareName))].sort();
+  }
+
   function visibleBaseRuns() {
     if (!state.data) return [];
-    return state.showHistory
-      ? state.data.runs
-      : state.data.runs.filter((r) => r.is_current_best !== false);
+    return state.data.runs.filter((run) =>
+      (state.showHistory || run.is_current_best !== false) &&
+      (state.hardware === "all" || hardwareName(run) === state.hardware)
+    );
   }
 
   function packageHistoryFor(run) {
@@ -373,6 +387,7 @@
       const cnt = $("historyCount");
       if (cnt) cnt.textContent = state.showHistory ? `all ${state.data.runs.length}` : `+${archived}`;
     }
+    $("hardwareFilter").value = state.hardware;
     const fidEl = $("fidelityFilter");
     if (fidEl) fidEl.value = state.fidelity;
     const searchEl = $("searchInput");
@@ -749,6 +764,15 @@
 
   function initToolbar() {
     const tierTabs = $("tierTabs");
+    const hardwareFilter = $("hardwareFilter");
+    hardwareFilter.replaceChildren(new Option("All hardware", "all"),
+      ...hardwareOptions().map(name => new Option(name, name)));
+    hardwareFilter.onchange = () => {
+      state.hardware = hardwareFilter.value;
+      syncToolbarControls();
+      syncUrl(true);
+      render();
+    };
 
     function selectTier(tier) {
       state.tier = tier;
@@ -802,9 +826,9 @@
     for (const r of scoped) {
       counts[r.model_family] = (counts[r.model_family] || 0) + 1;
     }
-    const items = ["all", ...state.data.model_families.filter(m => counts[m])];
+    const items = ["all", ...state.data.model_families.filter(m => counts[m] || m === state.model)];
     $("modelSelect").replaceChildren(...items.map(m =>
-      new Option(`${m === "all" ? "All Models" : m} (${counts[m]})`, m, false, m === state.model)));
+      new Option(`${m === "all" ? "All Models" : m} (${counts[m] || 0})`, m, false, m === state.model)));
     modelTabs.innerHTML = items
       .map((m) => {
         const label = m === "all" ? "All Models" : m;
@@ -957,7 +981,7 @@
                 ${r.engine_vendor === "Enntity" ? pill(r, "vendor", "Enntity", "badge badge-enntity") : ""}
               </div>
               <div class="model-sub">
-                <span class="run-precision">${esc(r.precision_short)}${r.context_limit ? ` · <span>${fmtCtx(r.context_limit)}</span>` : ""}</span>
+                <span class="run-precision"><span class="hardware-name">${esc(hardwareName(r))}</span> · ${esc(r.precision_short)}${r.context_limit ? ` · <span>${fmtCtx(r.context_limit)}</span>` : ""}</span>
                 ${gateHtml}
                 ${coldHtml}
                 ${histTag}
@@ -1883,6 +1907,7 @@
         state.tier = "all";
         state.model = "all";
         state.fidelity = "all";
+        state.hardware = "all";
         state.search = "";
         state.sortKey = "composite";
         state.sortDir = "desc";
