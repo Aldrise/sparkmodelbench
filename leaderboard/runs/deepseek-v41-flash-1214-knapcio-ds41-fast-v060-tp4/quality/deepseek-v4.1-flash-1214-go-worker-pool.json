@@ -1,0 +1,348 @@
+{
+  "task": "go-worker-pool",
+  "category": "coding",
+  "interpretation": "diagnostic_only",
+  "task_status": "experimental",
+  "suite_version": "0.8",
+  "suite_sha256": "5cc9c174eae3cfd93cbe9300aa25ddc534210fb3e72ae56eb4ed1340d8f465c8",
+  "task_sha256": "708c77fde529a29156998b1307b5294912874632580f825400b8487fad94f76e",
+  "request": {
+    "temperature": 0,
+    "top_p": 1,
+    "seed": 20261011,
+    "max_tokens": 8192,
+    "max_steps": 0,
+    "task_seconds": 300,
+    "reasoning_effort": "low",
+    "thinking": "default"
+  },
+  "arkade_revision": null,
+  "runtime_image_id": "sha256:d1b3ae189ffd9f00d5389ea06506ed086abbbcd23f7510874c10a7d10a58dbbd",
+  "requested_model": "deepseek-v4.1-flash-1214",
+  "observed_models": [
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-1214"
+  ],
+  "model_match": true,
+  "started_at": "2026-12-16T20:49:47.630130+00:00",
+  "finished_at": "2026-12-16T20:50:59.890345+00:00",
+  "elapsed_seconds": 72.3,
+  "usage": {
+    "prompt_tokens": 21019,
+    "completion_tokens": 3998,
+    "reasoning_tokens": 0
+  },
+  "reasoning_diagnostics": {
+    "characters": 2807,
+    "repeated_trigram_fraction": 0.064,
+    "loop_detected": false
+  },
+  "tool_diagnostics": {
+    "parsed_calls": 9,
+    "invalid_calls": 0,
+    "no_call_or_answer": false,
+    "unfinished_after_tool": false,
+    "unparsed_tool_markup": false
+  },
+  "steps": 7,
+  "checks": {
+    "acceptance": true,
+    "public_tests": true,
+    "regression_test_added": true,
+    "gofmt": true
+  },
+  "artefact_passed": true,
+  "conversation_finished": true,
+  "governor_notices": [],
+  "passed": true,
+  "failure": null,
+  "answer": "Fixed `Run` in `pool.go` and added regression tests in `pool_test.go`.\n\n**Implementation (`pool.go`)**\n- Spawns `workerCount` workers (`<= 0` normalized to 1), each pulling from `jobs` and calling `process` sequentially, so at most `workerCount` concurrent `Processor` calls.\n- Each worker selects on `ctx.Done()` both while waiting for a job and while delivering a result, so cancellation stops promptly even if `jobs` stays open or nobody reads `out`.\n- A `sync.WaitGroup` closes `out` once all workers exit; with a live context and closed `jobs`, every job yields exactly one `Result` preserving `ID`, `Output`, and `Err`.\n\n**Tests (`pool_test.go`)**\n- Existing `TestRunOne` kept.\n- `TestRunExactlyOneResultPerJob`: 50 jobs, verifies one result per ID, outputs, and error propagation.\n- `TestRunBoundedParallelism`: asserts max observed concurrency ≤ `workerCount` and > 1.\n- `TestRunNonPositiveWorkerCount`: `0`, `-1`, `-100` behave as a single worker.\n- `TestRunCancellationWithOpenJobs`: cancels while `jobs` is never closed; output closes promptly.\n- `TestRunCancellationWithoutReader`: cancels while caller never reads `out`; output still closes promptly.\n- `TestRunCancellationStopsProcessing`: verifies no further processor calls after cancellation.\n- `TestRunConcurrentUse`: multiple concurrent `Run` invocations.\n\n`gofmt` applied and the provided test runner passed (`ok rigmark.example/pool`). Note: the runner's output does not indicate whether `-race` was enabled, so race-detector execution could not be independently confirmed from the tool output.",
+  "calls": [
+    {
+      "name": "list_files",
+      "arguments": "{}",
+      "result": {
+        "files": [
+          "go.mod",
+          "pool.go",
+          "pool_test.go",
+          "types.go"
+        ]
+      }
+    },
+    {
+      "name": "read_file",
+      "arguments": "{\"path\":\"types.go\",\"offset\":0,\"limit\":250}",
+      "result": {
+        "total_lines": 7,
+        "text": "1: package pool\n2: \n3: import \"context\"\n4: \n5: type Job struct { ID string; Input int64 }\n6: type Result struct { ID string; Output int64; Err error }\n7: type Processor func(context.Context, Job) (int64, error)"
+      }
+    },
+    {
+      "name": "read_file",
+      "arguments": "{\"path\":\"pool.go\",\"offset\":0,\"limit\":250}",
+      "result": {
+        "total_lines": 17,
+        "text": "1: package pool\n2: \n3: import \"context\"\n4: \n5: func Run(ctx context.Context, jobs <-chan Job, workerCount int, process Processor) <-chan Result {\n6:     out := make(chan Result)\n7:     go func() {\n8:         defer close(out)\n9:         for job := range jobs {\n10:             go func() {\n11:                 value, err := process(ctx, job)\n12:                 out <- Result{ID: job.ID, Output: value, Err: err}\n13:             }()\n14:         }\n15:     }()\n16:     return out\n17: }"
+      }
+    },
+    {
+      "name": "read_file",
+      "arguments": "{\"path\":\"pool_test.go\",\"offset\":0,\"limit\":250}",
+      "result": {
+        "total_lines": 14,
+        "text": "1: package pool\n2: \n3: import (\n4:     \"context\"\n5:     \"testing\"\n6: )\n7: \n8: func TestRunOne(t *testing.T) {\n9:     jobs := make(chan Job, 1)\n10:     jobs <- Job{ID: \"a\", Input: 2}\n11:     close(jobs)\n12:     got := <-Run(context.Background(), jobs, 1, func(_ context.Context, j Job) (int64, error) { return j.Input * 2, nil })\n13:     if got.ID != \"a\" || got.Output != 4 { t.Fatalf(\"unexpected result: %+v\", got) }\n14: }"
+      }
+    },
+    {
+      "name": "read_file",
+      "arguments": "{\"path\":\"go.mod\",\"offset\":0,\"limit\":50}",
+      "result": {
+        "total_lines": 3,
+        "text": "1: module rigmark.example/pool\n2: \n3: go 1.26"
+      }
+    },
+    {
+      "name": "write_file",
+      "arguments": "{\"path\":\"pool.go\",\"content\":\"package pool\\n\\nimport (\\n\\t\\\"context\\\"\\n\\t\\\"sync\\\"\\n)\\n\\n// Run starts at most workerCount concurrent calls to process and returns a\\n// channel that receives one Result per Job read from jobs. A workerCount of\\n// zero or less is treated as one worker. The output channel is closed once\\n// every worker has finished.\\n//\\n// If ctx is cancelled, workers stop promptly: they abandon pending work and\\n// do not block trying to deliver results to a caller that is not reading.\\nfunc Run(ctx context.Context, jobs <-chan Job, workerCount int, process Processor) <-chan Result {\\n\\tif workerCount <= 0 {\\n\\t\\tworkerCount = 1\\n\\t}\\n\\n\\tout := make(chan Result)\\n\\tvar wg sync.WaitGroup\\n\\twg.Add(workerCount)\\n\\n\\tfor i := 0; i < workerCount; i++ {\\n\\t\\tgo func() {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\tfor {\\n\\t\\t\\t\\tselect {\\n\\t\\t\\t\\tcase <-ctx.Done():\\n\\t\\t\\t\\t\\treturn\\n\\t\\t\\t\\tcase job, ok := <-jobs:\\n\\t\\t\\t\\t\\tif !ok {\\n\\t\\t\\t\\t\\t\\treturn\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\tvalue, err := process(ctx, job)\\n\\t\\t\\t\\t\\tselect {\\n\\t\\t\\t\\t\\tcase out <- Result{ID: job.ID, Output: value, Err: err}:\\n\\t\\t\\t\\t\\tcase <-ctx.Done():\\n\\t\\t\\t\\t\\t\\treturn\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t}()\\n\\t}\\n\\n\\tgo func() {\\n\\t\\twg.Wait()\\n\\t\\tclose(out)\\n\\t}()\\n\\n\\treturn out\\n}\\n\"}",
+      "result": {
+        "written": "pool.go"
+      }
+    },
+    {
+      "name": "write_file",
+      "arguments": "{\"path\":\"pool_test.go\",\"content\":\"package pool\\n\\nimport (\\n\\t\\\"context\\\"\\n\\t\\\"errors\\\"\\n\\t\\\"fmt\\\"\\n\\t\\\"sync\\\"\\n\\t\\\"sync/atomic\\\"\\n\\t\\\"testing\\\"\\n\\t\\\"time\\\"\\n)\\n\\nfunc TestRunOne(t *testing.T) {\\n\\tjobs := make(chan Job, 1)\\n\\tjobs <- Job{ID: \\\"a\\\", Input: 2}\\n\\tclose(jobs)\\n\\tgot := <-Run(context.Background(), jobs, 1, func(_ context.Context, j Job) (int64, error) { return j.Input * 2, nil })\\n\\tif got.ID != \\\"a\\\" || got.Output != 4 {\\n\\t\\tt.Fatalf(\\\"unexpected result: %+v\\\", got)\\n\\t}\\n}\\n\\nfunc TestRunExactlyOneResultPerJob(t *testing.T) {\\n\\tconst n = 50\\n\\tjobs := make(chan Job, n)\\n\\tfor i := 0; i < n; i++ {\\n\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}\\n\\t}\\n\\tclose(jobs)\\n\\n\\tboom := errors.New(\\\"boom\\\")\\n\\tout := Run(context.Background(), jobs, 4, func(_ context.Context, j Job) (int64, error) {\\n\\t\\tif j.Input%7 == 0 {\\n\\t\\t\\treturn 0, boom\\n\\t\\t}\\n\\t\\treturn j.Input * 3, nil\\n\\t})\\n\\n\\tseen := make(map[string]Result, n)\\n\\tfor res := range out {\\n\\t\\tif _, dup := seen[res.ID]; dup {\\n\\t\\t\\tt.Fatalf(\\\"duplicate result for %q\\\", res.ID)\\n\\t\\t}\\n\\t\\tseen[res.ID] = res\\n\\t}\\n\\tif len(seen) != n {\\n\\t\\tt.Fatalf(\\\"got %d results, want %d\\\", len(seen), n)\\n\\t}\\n\\tfor i := 0; i < n; i++ {\\n\\t\\tid := fmt.Sprintf(\\\"job-%d\\\", i)\\n\\t\\tres, ok := seen[id]\\n\\t\\tif !ok {\\n\\t\\t\\tt.Fatalf(\\\"missing result for %q\\\", id)\\n\\t\\t}\\n\\t\\tif int64(i)%7 == 0 {\\n\\t\\t\\tif !errors.Is(res.Err, boom) {\\n\\t\\t\\t\\tt.Fatalf(\\\"%s: got err %v, want boom\\\", id, res.Err)\\n\\t\\t\\t}\\n\\t\\t\\tcontinue\\n\\t\\t}\\n\\t\\tif res.Err != nil {\\n\\t\\t\\tt.Fatalf(\\\"%s: unexpected err %v\\\", id, res.Err)\\n\\t\\t}\\n\\t\\tif res.Output != int64(i)*3 {\\n\\t\\t\\tt.Fatalf(\\\"%s: got output %d, want %d\\\", id, res.Output, int64(i)*3)\\n\\t\\t}\\n\\t}\\n}\\n\\nfunc TestRunBoundedParallelism(t *testing.T) {\\n\\tconst (\\n\\t\\tworkers = 3\\n\\t\\tn       = 30\\n\\t)\\n\\tjobs := make(chan Job, n)\\n\\tfor i := 0; i < n; i++ {\\n\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}\\n\\t}\\n\\tclose(jobs)\\n\\n\\tvar current, max int64\\n\\tout := Run(context.Background(), jobs, workers, func(_ context.Context, j Job) (int64, error) {\\n\\t\\tc := atomic.AddInt64(&current, 1)\\n\\t\\tfor {\\n\\t\\t\\tm := atomic.LoadInt64(&max)\\n\\t\\t\\tif c <= m || atomic.CompareAndSwapInt64(&max, m, c) {\\n\\t\\t\\t\\tbreak\\n\\t\\t\\t}\\n\\t\\t}\\n\\t\\ttime.Sleep(2 * time.Millisecond)\\n\\t\\tatomic.AddInt64(&current, -1)\\n\\t\\treturn j.Input, nil\\n\\t})\\n\\n\\tcount := 0\\n\\tfor range out {\\n\\t\\tcount++\\n\\t}\\n\\tif count != n {\\n\\t\\tt.Fatalf(\\\"got %d results, want %d\\\", count, n)\\n\\t}\\n\\tif got := atomic.LoadInt64(&max); got > workers {\\n\\t\\tt.Fatalf(\\\"max concurrency %d exceeds workerCount %d\\\", got, workers)\\n\\t}\\n\\tif got := atomic.LoadInt64(&max); got < 2 {\\n\\t\\tt.Fatalf(\\\"expected some parallelism, max concurrency was %d\\\", got)\\n\\t}\\n}\\n\\nfunc TestRunNonPositiveWorkerCount(t *testing.T) {\\n\\tfor _, wc := range []int{0, -1, -100} {\\n\\t\\tjobs := make(chan Job, 2)\\n\\t\\tjobs <- Job{ID: \\\"a\\\", Input: 1}\\n\\t\\tjobs <- Job{ID: \\\"b\\\", Input: 2}\\n\\t\\tclose(jobs)\\n\\n\\t\\tvar current, max int64\\n\\t\\tout := Run(context.Background(), jobs, wc, func(_ context.Context, j Job) (int64, error) {\\n\\t\\t\\tc := atomic.AddInt64(&current, 1)\\n\\t\\t\\tfor {\\n\\t\\t\\t\\tm := atomic.LoadInt64(&max)\\n\\t\\t\\t\\tif c <= m || atomic.CompareAndSwapInt64(&max, m, c) {\\n\\t\\t\\t\\t\\tbreak\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t\\ttime.Sleep(2 * time.Millisecond)\\n\\t\\t\\tatomic.AddInt64(&current, -1)\\n\\t\\t\\treturn j.Input, nil\\n\\t\\t})\\n\\n\\t\\tcount := 0\\n\\t\\tfor range out {\\n\\t\\t\\tcount++\\n\\t\\t}\\n\\t\\tif count != 2 {\\n\\t\\t\\tt.Fatalf(\\\"workerCount=%d: got %d results, want 2\\\", wc, count)\\n\\t\\t}\\n\\t\\tif got := atomic.LoadInt64(&max); got != 1 {\\n\\t\\t\\tt.Fatalf(\\\"workerCount=%d: max concurrency %d, want 1\\\", wc, got)\\n\\t\\t}\\n\\t}\\n}\\n\\nfunc TestRunCancellationWithOpenJobs(t *testing.T) {\\n\\tctx, cancel := context.WithCancel(context.Background())\\n\\tjobs := make(chan Job) // never closed\\n\\n\\tout := Run(ctx, jobs, 4, func(ctx context.Context, j Job) (int64, error) {\\n\\t\\t<-ctx.Done()\\n\\t\\treturn 0, ctx.Err()\\n\\t})\\n\\n\\t// Feed a few jobs, then cancel while jobs stays open.\\n\\tgo func() {\\n\\t\\tfor i := 0; i < 4; i++ {\\n\\t\\t\\tselect {\\n\\t\\t\\tcase jobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}:\\n\\t\\t\\tcase <-ctx.Done():\\n\\t\\t\\t\\treturn\\n\\t\\t\\t}\\n\\t\\t}\\n\\t}()\\n\\n\\ttime.Sleep(10 * time.Millisecond)\\n\\tcancel()\\n\\n\\tdone := make(chan struct{})\\n\\tgo func() {\\n\\t\\tfor range out {\\n\\t\\t}\\n\\t\\tclose(done)\\n\\t}()\\n\\n\\tselect {\\n\\tcase <-done:\\n\\tcase <-time.After(2 * time.Second):\\n\\t\\tt.Fatal(\\\"Run did not stop promptly after cancellation\\\")\\n\\t}\\n}\\n\\nfunc TestRunCancellationWithoutReader(t *testing.T) {\\n\\tctx, cancel := context.WithCancel(context.Background())\\n\\tjobs := make(chan Job, 8)\\n\\tfor i := 0; i < 8; i++ {\\n\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}\\n\\t}\\n\\tclose(jobs)\\n\\n\\tstarted := make(chan struct{}, 8)\\n\\tout := Run(ctx, jobs, 4, func(_ context.Context, j Job) (int64, error) {\\n\\t\\tstarted <- struct{}{}\\n\\t\\treturn j.Input, nil\\n\\t})\\n\\n\\t// Nobody reads out; workers will block trying to deliver results.\\n\\tfor i := 0; i < 4; i++ {\\n\\t\\tselect {\\n\\t\\tcase <-started:\\n\\t\\tcase <-time.After(2 * time.Second):\\n\\t\\t\\tt.Fatal(\\\"workers did not start\\\")\\n\\t\\t}\\n\\t}\\n\\ttime.Sleep(10 * time.Millisecond)\\n\\tcancel()\\n\\n\\t// The output channel must still be closed promptly even though the\\n\\t// caller never reads from it.\\n\\tclosed := make(chan struct{})\\n\\tgo func() {\\n\\t\\t// Drain only after cancellation; if Run is stuck this will hang.\\n\\t\\tfor range out {\\n\\t\\t}\\n\\t\\tclose(closed)\\n\\t}()\\n\\n\\tselect {\\n\\tcase <-closed:\\n\\tcase <-time.After(2 * time.Second):\\n\\t\\tt.Fatal(\\\"Run did not close output promptly after cancellation\\\")\\n\\t}\\n}\\n\\nfunc TestRunCancellationStopsProcessing(t *testing.T) {\\n\\tctx, cancel := context.WithCancel(context.Background())\\n\\tjobs := make(chan Job, 100)\\n\\tfor i := 0; i < 100; i++ {\\n\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}\\n\\t}\\n\\tclose(jobs)\\n\\n\\tvar calls int64\\n\\tout := Run(ctx, jobs, 4, func(ctx context.Context, j Job) (int64, error) {\\n\\t\\tatomic.AddInt64(&calls, 1)\\n\\t\\t<-ctx.Done()\\n\\t\\treturn 0, ctx.Err()\\n\\t})\\n\\n\\ttime.Sleep(10 * time.Millisecond)\\n\\tcancel()\\n\\n\\tdone := make(chan struct{})\\n\\tgo func() {\\n\\t\\tfor range out {\\n\\t\\t}\\n\\t\\tclose(done)\\n\\t}()\\n\\n\\tselect {\\n\\tcase <-done:\\n\\tcase <-time.After(2 * time.Second):\\n\\t\\tt.Fatal(\\\"Run did not stop promptly after cancellation\\\")\\n\\t}\\n\\tif got := atomic.LoadInt64(&calls); got > 4 {\\n\\t\\tt.Fatalf(\\\"processor called %d times after cancellation, want at most 4\\\", got)\\n\\t}\\n}\\n\\nfunc TestRunConcurrentUse(t *testing.T) {\\n\\tvar wg sync.WaitGroup\\n\\tfor r := 0; r < 8; r++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func(r int) {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\tjobs := make(chan Job, 10)\\n\\t\\t\\tfor i := 0; i < 10; i++ {\\n\\t\\t\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"%d-%d\\\", r, i), Input: int64(i)}\\n\\t\\t\\t}\\n\\t\\t\\tclose(jobs)\\n\\t\\t\\tcount := 0\\n\\t\\t\\tfor range Run(context.Background(), jobs, 2, func(_ context.Context, j Job) (int64, error) {\\n\\t\\t\\t\\treturn j.Input, nil\\n\\t\\t\\t}) {\\n\\t\\t\\t\\tcount++\\n\\t\\t\\t}\\n\\t\\t\\tif count != 10 {\\n\\t\\t\\t\\tt.Errorf(\\\"run %d: got %d results, want 10\\\", r, count)\\n\\t\\t\\t}\\n\\t\\t}(r)\\n\\t}\\n\\twg.Wait()\\n}\\n\"}",
+      "result": {
+        "written": "pool_test.go"
+      }
+    },
+    {
+      "name": "format_go",
+      "arguments": "{}",
+      "result": {
+        "exit_code": 0,
+        "timeout": false,
+        "output": ""
+      }
+    },
+    {
+      "name": "run_tests",
+      "arguments": "{}",
+      "result": {
+        "exit_code": 0,
+        "timeout": false,
+        "output": "ok  \trigmark.example/pool\t1.076s\n"
+      }
+    }
+  ],
+  "events": [
+    {
+      "step": 1,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "id": "call_1060_0",
+            "type": "function",
+            "function": {
+              "name": "list_files",
+              "arguments": "{}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 919,
+        "completion_tokens": 23,
+        "total_tokens": 942
+      }
+    },
+    {
+      "step": 2,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "id": "call_1061_0",
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "arguments": "{\"path\":\"types.go\",\"offset\":0,\"limit\":250}"
+            }
+          },
+          {
+            "id": "call_1061_1",
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "arguments": "{\"path\":\"pool.go\",\"offset\":0,\"limit\":250}"
+            }
+          },
+          {
+            "id": "call_1061_2",
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "arguments": "{\"path\":\"pool_test.go\",\"offset\":0,\"limit\":250}"
+            }
+          },
+          {
+            "id": "call_1061_3",
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "arguments": "{\"path\":\"go.mod\",\"offset\":0,\"limit\":50}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 973,
+        "completion_tokens": 256,
+        "total_tokens": 1229
+      }
+    },
+    {
+      "step": 3,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "Design Run: bounded workers, cancellation prompt even if jobs open or caller not reading output.\n\nApproach: out unbuffered? If caller not reading output, workers block sending. Need select on ctx.Done() when sending. Also when receiving jobs, select ctx.Done.\n\nSemantics: with live context and closed jobs, emit exactly one Result per Job. On cancellation, stop promptly. So workers:\n\nfor {\n select {\n case <-ctx.Done(): return\n case job, ok := <-jobs:\n   if !ok { return }\n   value, err := process(ctx, job)\n   select {\n   case out <- Result{...}:\n   case <-ctx.Done(): return\n   }\n }\n}\n\nBut if ctx cancelled while process returns, we drop result — acceptable on cancellation. However subtle: if ctx is cancelled after process returns but before send, select may randomly pick send if receiver ready; fine.\n\nAlso need waitgroup so out closes after all workers done. If ctx cancelled and caller not reading, workers exit via ctx.Done in send select. Good.\n\nBut issue: if ctx cancelled while a worker is blocked receiving from jobs, select picks ctx.Done. Good.\n\nAlso if ctx is already cancelled and jobs closed, no results — fine.\n\nPotential issue: \"With a live context and closed jobs channel, emit exactly one Result per Job\" — workers exit when jobs closed. Good.\n\nShould we drain jobs on cancellation? No.\n\nAlso process may be nil? Not specified.\n\nWrite pool.go and tests: bounded parallelism, cancellation with open jobs and no reader, error propagation, workerCount<=0.\n\nRace detector: run_tests presumably runs go test -race? Let's write and run.",
+        "tool_calls": [
+          {
+            "id": "call_1062_0",
+            "type": "function",
+            "function": {
+              "name": "write_file",
+              "arguments": "{\"path\":\"pool.go\",\"content\":\"package pool\\n\\nimport (\\n\\t\\\"context\\\"\\n\\t\\\"sync\\\"\\n)\\n\\n// Run starts at most workerCount concurrent calls to process and returns a\\n// channel that receives one Result per Job read from jobs. A workerCount of\\n// zero or less is treated as one worker. The output channel is closed once\\n// every worker has finished.\\n//\\n// If ctx is cancelled, workers stop promptly: they abandon pending work and\\n// do not block trying to deliver results to a caller that is not reading.\\nfunc Run(ctx context.Context, jobs <-chan Job, workerCount int, process Processor) <-chan Result {\\n\\tif workerCount <= 0 {\\n\\t\\tworkerCount = 1\\n\\t}\\n\\n\\tout := make(chan Result)\\n\\tvar wg sync.WaitGroup\\n\\twg.Add(workerCount)\\n\\n\\tfor i := 0; i < workerCount; i++ {\\n\\t\\tgo func() {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\tfor {\\n\\t\\t\\t\\tselect {\\n\\t\\t\\t\\tcase <-ctx.Done():\\n\\t\\t\\t\\t\\treturn\\n\\t\\t\\t\\tcase job, ok := <-jobs:\\n\\t\\t\\t\\t\\tif !ok {\\n\\t\\t\\t\\t\\t\\treturn\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t\\tvalue, err := process(ctx, job)\\n\\t\\t\\t\\t\\tselect {\\n\\t\\t\\t\\t\\tcase out <- Result{ID: job.ID, Output: value, Err: err}:\\n\\t\\t\\t\\t\\tcase <-ctx.Done():\\n\\t\\t\\t\\t\\t\\treturn\\n\\t\\t\\t\\t\\t}\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t}()\\n\\t}\\n\\n\\tgo func() {\\n\\t\\twg.Wait()\\n\\t\\tclose(out)\\n\\t}()\\n\\n\\treturn out\\n}\\n\"}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 1725,
+        "completion_tokens": 709,
+        "total_tokens": 2434
+      }
+    },
+    {
+      "step": 4,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "Now tests. Include:\n- TestRunOne existing.\n- TestRunBoundedParallelism: track max concurrent via atomic, send many jobs, workerCount 3, ensure max <= 3 and >1 maybe.\n- TestRunCancellationOpenJobs: jobs channel never closed, cancel, ensure out closes promptly and no goroutine leak; also caller not reading output.\n- TestRunCancellationNoReader: processor returns results, cancel, don't read out, ensure out closes.\n- TestRunWorkerCountNonPositive.\n- TestRunPreservesErrAndOrderUnspecified: collect all results, check IDs and errors.\n\nCareful with cancellation test: workers may be blocked sending to out; cancel makes them exit. Ensure out closes within timeout.\n\nAlso test that with live context and closed jobs, exactly one result per job.\n\nWrite tests.",
+        "tool_calls": [
+          {
+            "id": "call_1063_0",
+            "type": "function",
+            "function": {
+              "name": "write_file",
+              "arguments": "{\"path\":\"pool_test.go\",\"content\":\"package pool\\n\\nimport (\\n\\t\\\"context\\\"\\n\\t\\\"errors\\\"\\n\\t\\\"fmt\\\"\\n\\t\\\"sync\\\"\\n\\t\\\"sync/atomic\\\"\\n\\t\\\"testing\\\"\\n\\t\\\"time\\\"\\n)\\n\\nfunc TestRunOne(t *testing.T) {\\n\\tjobs := make(chan Job, 1)\\n\\tjobs <- Job{ID: \\\"a\\\", Input: 2}\\n\\tclose(jobs)\\n\\tgot := <-Run(context.Background(), jobs, 1, func(_ context.Context, j Job) (int64, error) { return j.Input * 2, nil })\\n\\tif got.ID != \\\"a\\\" || got.Output != 4 {\\n\\t\\tt.Fatalf(\\\"unexpected result: %+v\\\", got)\\n\\t}\\n}\\n\\nfunc TestRunExactlyOneResultPerJob(t *testing.T) {\\n\\tconst n = 50\\n\\tjobs := make(chan Job, n)\\n\\tfor i := 0; i < n; i++ {\\n\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}\\n\\t}\\n\\tclose(jobs)\\n\\n\\tboom := errors.New(\\\"boom\\\")\\n\\tout := Run(context.Background(), jobs, 4, func(_ context.Context, j Job) (int64, error) {\\n\\t\\tif j.Input%7 == 0 {\\n\\t\\t\\treturn 0, boom\\n\\t\\t}\\n\\t\\treturn j.Input * 3, nil\\n\\t})\\n\\n\\tseen := make(map[string]Result, n)\\n\\tfor res := range out {\\n\\t\\tif _, dup := seen[res.ID]; dup {\\n\\t\\t\\tt.Fatalf(\\\"duplicate result for %q\\\", res.ID)\\n\\t\\t}\\n\\t\\tseen[res.ID] = res\\n\\t}\\n\\tif len(seen) != n {\\n\\t\\tt.Fatalf(\\\"got %d results, want %d\\\", len(seen), n)\\n\\t}\\n\\tfor i := 0; i < n; i++ {\\n\\t\\tid := fmt.Sprintf(\\\"job-%d\\\", i)\\n\\t\\tres, ok := seen[id]\\n\\t\\tif !ok {\\n\\t\\t\\tt.Fatalf(\\\"missing result for %q\\\", id)\\n\\t\\t}\\n\\t\\tif int64(i)%7 == 0 {\\n\\t\\t\\tif !errors.Is(res.Err, boom) {\\n\\t\\t\\t\\tt.Fatalf(\\\"%s: got err %v, want boom\\\", id, res.Err)\\n\\t\\t\\t}\\n\\t\\t\\tcontinue\\n\\t\\t}\\n\\t\\tif res.Err != nil {\\n\\t\\t\\tt.Fatalf(\\\"%s: unexpected err %v\\\", id, res.Err)\\n\\t\\t}\\n\\t\\tif res.Output != int64(i)*3 {\\n\\t\\t\\tt.Fatalf(\\\"%s: got output %d, want %d\\\", id, res.Output, int64(i)*3)\\n\\t\\t}\\n\\t}\\n}\\n\\nfunc TestRunBoundedParallelism(t *testing.T) {\\n\\tconst (\\n\\t\\tworkers = 3\\n\\t\\tn       = 30\\n\\t)\\n\\tjobs := make(chan Job, n)\\n\\tfor i := 0; i < n; i++ {\\n\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}\\n\\t}\\n\\tclose(jobs)\\n\\n\\tvar current, max int64\\n\\tout := Run(context.Background(), jobs, workers, func(_ context.Context, j Job) (int64, error) {\\n\\t\\tc := atomic.AddInt64(&current, 1)\\n\\t\\tfor {\\n\\t\\t\\tm := atomic.LoadInt64(&max)\\n\\t\\t\\tif c <= m || atomic.CompareAndSwapInt64(&max, m, c) {\\n\\t\\t\\t\\tbreak\\n\\t\\t\\t}\\n\\t\\t}\\n\\t\\ttime.Sleep(2 * time.Millisecond)\\n\\t\\tatomic.AddInt64(&current, -1)\\n\\t\\treturn j.Input, nil\\n\\t})\\n\\n\\tcount := 0\\n\\tfor range out {\\n\\t\\tcount++\\n\\t}\\n\\tif count != n {\\n\\t\\tt.Fatalf(\\\"got %d results, want %d\\\", count, n)\\n\\t}\\n\\tif got := atomic.LoadInt64(&max); got > workers {\\n\\t\\tt.Fatalf(\\\"max concurrency %d exceeds workerCount %d\\\", got, workers)\\n\\t}\\n\\tif got := atomic.LoadInt64(&max); got < 2 {\\n\\t\\tt.Fatalf(\\\"expected some parallelism, max concurrency was %d\\\", got)\\n\\t}\\n}\\n\\nfunc TestRunNonPositiveWorkerCount(t *testing.T) {\\n\\tfor _, wc := range []int{0, -1, -100} {\\n\\t\\tjobs := make(chan Job, 2)\\n\\t\\tjobs <- Job{ID: \\\"a\\\", Input: 1}\\n\\t\\tjobs <- Job{ID: \\\"b\\\", Input: 2}\\n\\t\\tclose(jobs)\\n\\n\\t\\tvar current, max int64\\n\\t\\tout := Run(context.Background(), jobs, wc, func(_ context.Context, j Job) (int64, error) {\\n\\t\\t\\tc := atomic.AddInt64(&current, 1)\\n\\t\\t\\tfor {\\n\\t\\t\\t\\tm := atomic.LoadInt64(&max)\\n\\t\\t\\t\\tif c <= m || atomic.CompareAndSwapInt64(&max, m, c) {\\n\\t\\t\\t\\t\\tbreak\\n\\t\\t\\t\\t}\\n\\t\\t\\t}\\n\\t\\t\\ttime.Sleep(2 * time.Millisecond)\\n\\t\\t\\tatomic.AddInt64(&current, -1)\\n\\t\\t\\treturn j.Input, nil\\n\\t\\t})\\n\\n\\t\\tcount := 0\\n\\t\\tfor range out {\\n\\t\\t\\tcount++\\n\\t\\t}\\n\\t\\tif count != 2 {\\n\\t\\t\\tt.Fatalf(\\\"workerCount=%d: got %d results, want 2\\\", wc, count)\\n\\t\\t}\\n\\t\\tif got := atomic.LoadInt64(&max); got != 1 {\\n\\t\\t\\tt.Fatalf(\\\"workerCount=%d: max concurrency %d, want 1\\\", wc, got)\\n\\t\\t}\\n\\t}\\n}\\n\\nfunc TestRunCancellationWithOpenJobs(t *testing.T) {\\n\\tctx, cancel := context.WithCancel(context.Background())\\n\\tjobs := make(chan Job) // never closed\\n\\n\\tout := Run(ctx, jobs, 4, func(ctx context.Context, j Job) (int64, error) {\\n\\t\\t<-ctx.Done()\\n\\t\\treturn 0, ctx.Err()\\n\\t})\\n\\n\\t// Feed a few jobs, then cancel while jobs stays open.\\n\\tgo func() {\\n\\t\\tfor i := 0; i < 4; i++ {\\n\\t\\t\\tselect {\\n\\t\\t\\tcase jobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}:\\n\\t\\t\\tcase <-ctx.Done():\\n\\t\\t\\t\\treturn\\n\\t\\t\\t}\\n\\t\\t}\\n\\t}()\\n\\n\\ttime.Sleep(10 * time.Millisecond)\\n\\tcancel()\\n\\n\\tdone := make(chan struct{})\\n\\tgo func() {\\n\\t\\tfor range out {\\n\\t\\t}\\n\\t\\tclose(done)\\n\\t}()\\n\\n\\tselect {\\n\\tcase <-done:\\n\\tcase <-time.After(2 * time.Second):\\n\\t\\tt.Fatal(\\\"Run did not stop promptly after cancellation\\\")\\n\\t}\\n}\\n\\nfunc TestRunCancellationWithoutReader(t *testing.T) {\\n\\tctx, cancel := context.WithCancel(context.Background())\\n\\tjobs := make(chan Job, 8)\\n\\tfor i := 0; i < 8; i++ {\\n\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}\\n\\t}\\n\\tclose(jobs)\\n\\n\\tstarted := make(chan struct{}, 8)\\n\\tout := Run(ctx, jobs, 4, func(_ context.Context, j Job) (int64, error) {\\n\\t\\tstarted <- struct{}{}\\n\\t\\treturn j.Input, nil\\n\\t})\\n\\n\\t// Nobody reads out; workers will block trying to deliver results.\\n\\tfor i := 0; i < 4; i++ {\\n\\t\\tselect {\\n\\t\\tcase <-started:\\n\\t\\tcase <-time.After(2 * time.Second):\\n\\t\\t\\tt.Fatal(\\\"workers did not start\\\")\\n\\t\\t}\\n\\t}\\n\\ttime.Sleep(10 * time.Millisecond)\\n\\tcancel()\\n\\n\\t// The output channel must still be closed promptly even though the\\n\\t// caller never reads from it.\\n\\tclosed := make(chan struct{})\\n\\tgo func() {\\n\\t\\t// Drain only after cancellation; if Run is stuck this will hang.\\n\\t\\tfor range out {\\n\\t\\t}\\n\\t\\tclose(closed)\\n\\t}()\\n\\n\\tselect {\\n\\tcase <-closed:\\n\\tcase <-time.After(2 * time.Second):\\n\\t\\tt.Fatal(\\\"Run did not close output promptly after cancellation\\\")\\n\\t}\\n}\\n\\nfunc TestRunCancellationStopsProcessing(t *testing.T) {\\n\\tctx, cancel := context.WithCancel(context.Background())\\n\\tjobs := make(chan Job, 100)\\n\\tfor i := 0; i < 100; i++ {\\n\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"job-%d\\\", i), Input: int64(i)}\\n\\t}\\n\\tclose(jobs)\\n\\n\\tvar calls int64\\n\\tout := Run(ctx, jobs, 4, func(ctx context.Context, j Job) (int64, error) {\\n\\t\\tatomic.AddInt64(&calls, 1)\\n\\t\\t<-ctx.Done()\\n\\t\\treturn 0, ctx.Err()\\n\\t})\\n\\n\\ttime.Sleep(10 * time.Millisecond)\\n\\tcancel()\\n\\n\\tdone := make(chan struct{})\\n\\tgo func() {\\n\\t\\tfor range out {\\n\\t\\t}\\n\\t\\tclose(done)\\n\\t}()\\n\\n\\tselect {\\n\\tcase <-done:\\n\\tcase <-time.After(2 * time.Second):\\n\\t\\tt.Fatal(\\\"Run did not stop promptly after cancellation\\\")\\n\\t}\\n\\tif got := atomic.LoadInt64(&calls); got > 4 {\\n\\t\\tt.Fatalf(\\\"processor called %d times after cancellation, want at most 4\\\", got)\\n\\t}\\n}\\n\\nfunc TestRunConcurrentUse(t *testing.T) {\\n\\tvar wg sync.WaitGroup\\n\\tfor r := 0; r < 8; r++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func(r int) {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\tjobs := make(chan Job, 10)\\n\\t\\t\\tfor i := 0; i < 10; i++ {\\n\\t\\t\\t\\tjobs <- Job{ID: fmt.Sprintf(\\\"%d-%d\\\", r, i), Input: int64(i)}\\n\\t\\t\\t}\\n\\t\\t\\tclose(jobs)\\n\\t\\t\\tcount := 0\\n\\t\\t\\tfor range Run(context.Background(), jobs, 2, func(_ context.Context, j Job) (int64, error) {\\n\\t\\t\\t\\treturn j.Input, nil\\n\\t\\t\\t}) {\\n\\t\\t\\t\\tcount++\\n\\t\\t\\t}\\n\\t\\t\\tif count != 10 {\\n\\t\\t\\t\\tt.Errorf(\\\"run %d: got %d results, want 10\\\", r, count)\\n\\t\\t\\t}\\n\\t\\t}(r)\\n\\t}\\n\\twg.Wait()\\n}\\n\"}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 2452,
+        "completion_tokens": 2455,
+        "total_tokens": 4907
+      }
+    },
+    {
+      "step": 5,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "id": "call_1064_0",
+            "type": "function",
+            "function": {
+              "name": "format_go",
+              "arguments": "{}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 4926,
+        "completion_tokens": 24,
+        "total_tokens": 4950
+      }
+    },
+    {
+      "step": 6,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "",
+        "tool_calls": [
+          {
+            "id": "call_1065_0",
+            "type": "function",
+            "function": {
+              "name": "run_tests",
+              "arguments": "{}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 4978,
+        "completion_tokens": 24,
+        "total_tokens": 5002
+      }
+    },
+    {
+      "step": 7,
+      "finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "Fixed `Run` in `pool.go` and added regression tests in `pool_test.go`.\n\n**Implementation (`pool.go`)**\n- Spawns `workerCount` workers (`<= 0` normalized to 1), each pulling from `jobs` and calling `process` sequentially, so at most `workerCount` concurrent `Processor` calls.\n- Each worker selects on `ctx.Done()` both while waiting for a job and while delivering a result, so cancellation stops promptly even if `jobs` stays open or nobody reads `out`.\n- A `sync.WaitGroup` closes `out` once all workers exit; with a live context and closed `jobs`, every job yields exactly one `Result` preserving `ID`, `Output`, and `Err`.\n\n**Tests (`pool_test.go`)**\n- Existing `TestRunOne` kept.\n- `TestRunExactlyOneResultPerJob`: 50 jobs, verifies one result per ID, outputs, and error propagation.\n- `TestRunBoundedParallelism`: asserts max observed concurrency ≤ `workerCount` and > 1.\n- `TestRunNonPositiveWorkerCount`: `0`, `-1`, `-100` behave as a single worker.\n- `TestRunCancellationWithOpenJobs`: cancels while `jobs` is never closed; output closes promptly.\n- `TestRunCancellationWithoutReader`: cancels while caller never reads `out`; output still closes promptly.\n- `TestRunCancellationStopsProcessing`: verifies no further processor calls after cancellation.\n- `TestRunConcurrentUse`: multiple concurrent `Run` invocations.\n\n`gofmt` applied and the provided test runner passed (`ok rigmark.example/pool`). Note: the runner's output does not indicate whether `-race` was enabled, so race-detector execution could not be independently confirmed from the tool output.",
+        "reasoning_content": "Tests pass. Does run_tests use race detector? Unknown. Let's check if we can run race... only run_tests tool. Output doesn't show -race. We can't run arbitrary commands. Maybe run_tests runs with race? Output \"ok ... 1.076s\" no clue. We can note tests were run via provided runner. Maybe check if there's a way... no. We'll state run_tests passed; race detector not explicitly confirmed. Could mention. Let's just report.\n\nActually maybe I can verify race by checking output? No. Keep concise."
+      },
+      "usage": {
+        "prompt_tokens": 5046,
+        "completion_tokens": 507,
+        "total_tokens": 5553
+      }
+    }
+  ],
+  "acceptance": {
+    "exit_code": 0,
+    "timeout": false,
+    "output": "ok  \trigmark.example/pool\t1.074s\n",
+    "public_tests": {
+      "exit_code": 0,
+      "timeout": false,
+      "output": "ok  \trigmark.example/pool\t1.079s\n"
+    }
+  },
+  "changes": {
+    "pool.go": {
+      "sha256": "10e300a12c62add58af15ede96cff4059d2d1bce608d500976b25bb90a98b71d",
+      "diff": "--- original/pool.go\n+++ candidate/pool.go\n@@ -1,17 +1,52 @@\n package pool\n \n-import \"context\"\n+import (\n+\t\"context\"\n+\t\"sync\"\n+)\n \n+// Run starts at most workerCount concurrent calls to process and returns a\n+// channel that receives one Result per Job read from jobs. A workerCount of\n+// zero or less is treated as one worker. The output channel is closed once\n+// every worker has finished.\n+//\n+// If ctx is cancelled, workers stop promptly: they abandon pending work and\n+// do not block trying to deliver results to a caller that is not reading.\n func Run(ctx context.Context, jobs <-chan Job, workerCount int, process Processor) <-chan Result {\n-    out := make(chan Result)\n-    go func() {\n-        defer close(out)\n-        for job := range jobs {\n-            go func() {\n-                value, err := process(ctx, job)\n-                out <- Result{ID: job.ID, Output: value, Err: err}\n-            }()\n-        }\n-    }()\n-    return out\n+\tif workerCount <= 0 {\n+\t\tworkerCount = 1\n+\t}\n+\n+\tout := make(chan Result)\n+\tvar wg sync.WaitGroup\n+\twg.Add(workerCount)\n+\n+\tfor i := 0; i < workerCount; i++ {\n+\t\tgo func() {\n+\t\t\tdefer wg.Done()\n+\t\t\tfor {\n+\t\t\t\tselect {\n+\t\t\t\tcase <-ctx.Done():\n+\t\t\t\t\treturn\n+\t\t\t\tcase job, ok := <-jobs:\n+\t\t\t\t\tif !ok {\n+\t\t\t\t\t\treturn\n+\t\t\t\t\t}\n+\t\t\t\t\tvalue, err := process(ctx, job)\n+\t\t\t\t\tselect {\n+\t\t\t\t\tcase out <- Result{ID: job.ID, Output: value, Err: err}:\n+\t\t\t\t\tcase <-ctx.Done():\n+\t\t\t\t\t\treturn\n+\t\t\t\t\t}\n+\t\t\t\t}\n+\t\t\t}\n+\t\t}()\n+\t}\n+\n+\tgo func() {\n+\t\twg.Wait()\n+\t\tclose(out)\n+\t}()\n+\n+\treturn out\n }\n"
+    },
+    "pool_test.go": {
+      "sha256": "e54e131ac86e101c997650ab7e01bd38c759cba82a1ade391642dd3ba878346d",
+      "diff": "--- original/pool_test.go\n+++ candidate/pool_test.go\n@@ -1,14 +1,281 @@\n package pool\n \n import (\n-    \"context\"\n-    \"testing\"\n+\t\"context\"\n+\t\"errors\"\n+\t\"fmt\"\n+\t\"sync\"\n+\t\"sync/atomic\"\n+\t\"testing\"\n+\t\"time\"\n )\n \n func TestRunOne(t *testing.T) {\n-    jobs := make(chan Job, 1)\n-    jobs <- Job{ID: \"a\", Input: 2}\n-    close(jobs)\n-    got := <-Run(context.Background(), jobs, 1, func(_ context.Context, j Job) (int64, error) { return j.Input * 2, nil })\n-    if got.ID != \"a\" || got.Output != 4 { t.Fatalf(\"unexpected result: %+v\", got) }\n-}\n+\tjobs := make(chan Job, 1)\n+\tjobs <- Job{ID: \"a\", Input: 2}\n+\tclose(jobs)\n+\tgot := <-Run(context.Background(), jobs, 1, func(_ context.Context, j Job) (int64, error) { return j.Input * 2, nil })\n+\tif got.ID != \"a\" || got.Output != 4 {\n+\t\tt.Fatalf(\"unexpected result: %+v\", got)\n+\t}\n+}\n+\n+func TestRunExactlyOneResultPerJob(t *testing.T) {\n+\tconst n = 50\n+\tjobs := make(chan Job, n)\n+\tfor i := 0; i < n; i++ {\n+\t\tjobs <- Job{ID: fmt.Sprintf(\"job-%d\", i), Input: int64(i)}\n+\t}\n+\tclose(jobs)\n+\n+\tboom := errors.New(\"boom\")\n+\tout := Run(context.Background(), jobs, 4, func(_ context.Context, j Job) (int64, error) {\n+\t\tif j.Input%7 == 0 {\n+\t\t\treturn 0, boom\n+\t\t}\n+\t\treturn j.Input * 3, nil\n+\t})\n+\n+\tseen := make(map[string]Result, n)\n+\tfor res := range out {\n+\t\tif _, dup := seen[res.ID]; dup {\n+\t\t\tt.Fatalf(\"duplicate result for %q\", res.ID)\n+\t\t}\n+\t\tseen[res.ID] = res\n+\t}\n+\tif len(seen) != n {\n+\t\tt.Fatalf(\"got %d results, want %d\", len(seen), n)\n+\t}\n+\tfor i := 0; i < n; i++ {\n+\t\tid := fmt.Sprintf(\"job-%d\", i)\n+\t\tres, ok := seen[id]\n+\t\tif !ok {\n+\t\t\tt.Fatalf(\"missing result for %q\", id)\n+\t\t}\n+\t\tif int64(i)%7 == 0 {\n+\t\t\tif !errors.Is(res.Err, boom) {\n+\t\t\t\tt.Fatalf(\"%s: got err %v, want boom\", id, res.Err)\n+\t\t\t}\n+\t\t\tcontinue\n+\t\t}\n+\t\tif res.Err != nil {\n+\t\t\tt.Fatalf(\"%s: unexpected err %v\", id, res.Err)\n+\t\t}\n+\t\tif res.Output != int64(i)*3 {\n+\t\t\tt.Fatalf(\"%s: got output %d, want %d\", id, res.Output, int64(i)*3)\n+\t\t}\n+\t}\n+}\n+\n+func TestRunBoundedParallelism(t *testing.T) {\n+\tconst (\n+\t\tworkers = 3\n+\t\tn       = 30\n+\t)\n+\tjobs := make(chan Job, n)\n+\tfor i := 0; i < n; i++ {\n+\t\tjobs <- Job{ID: fmt.Sprintf(\"job-%d\", i), Input: int64(i)}\n+\t}\n+\tclose(jobs)\n+\n+\tvar current, max int64\n+\tout := Run(context.Background(), jobs, workers, func(_ context.Context, j Job) (int64, error) {\n+\t\tc := atomic.AddInt64(&current, 1)\n+\t\tfor {\n+\t\t\tm := atomic.LoadInt64(&max)\n+\t\t\tif c <= m || atomic.CompareAndSwapInt64(&max, m, c) {\n+\t\t\t\tbreak\n+\t\t\t}\n+\t\t}\n+\t\ttime.Sleep(2 * time.Millisecond)\n+\t\tatomic.AddInt64(&current, -1)\n+\t\treturn j.Input, nil\n+\t})\n+\n+\tcount := 0\n+\tfor range out {\n+\t\tcount++\n+\t}\n+\tif count != n {\n+\t\tt.Fatalf(\"got %d results, want %d\", count, n)\n+\t}\n+\tif got := atomic.LoadInt64(&max); got > workers {\n+\t\tt.Fatalf(\"max concurrency %d exceeds workerCount %d\", got, workers)\n+\t}\n+\tif got := atomic.LoadInt64(&max); got < 2 {\n+\t\tt.Fatalf(\"expected some parallelism, max concurrency was %d\", got)\n+\t}\n+}\n+\n+func TestRunNonPositiveWorkerCount(t *testing.T) {\n+\tfor _, wc := range []int{0, -1, -100} {\n+\t\tjobs := make(chan Job, 2)\n+\t\tjobs <- Job{ID: \"a\", Input: 1}\n+\t\tjobs <- Job{ID: \"b\", Input: 2}\n+\t\tclose(jobs)\n+\n+\t\tvar current, max int64\n+\t\tout := Run(context.Background(), jobs, wc, func(_ context.Context, j Job) (int64, error) {\n+\t\t\tc := atomic.AddInt64(&current, 1)\n+\t\t\tfor {\n+\t\t\t\tm := atomic.LoadInt64(&max)\n+\t\t\t\tif c <= m || atomic.CompareAndSwapInt64(&max, m, c) {\n+\t\t\t\t\tbreak\n+\t\t\t\t}\n+\t\t\t}\n+\t\t\ttime.Sleep(2 * time.Millisecond)\n+\t\t\tatomic.AddInt64(&current, -1)\n+\t\t\treturn j.Input, nil\n+\t\t})\n+\n+\t\tcount := 0\n+\t\tfor range out {\n+\t\t\tcount++\n+\t\t}\n+\t\tif count != 2 {\n+\t\t\tt.Fatalf(\"workerCount=%d: got %d results, want 2\", wc, count)\n+\t\t}\n+\t\tif got := atomic.LoadInt64(&max); got != 1 {\n+\t\t\tt.Fatalf(\"workerCount=%d: max concurrency %d, want 1\", wc, got)\n+\t\t}\n+\t}\n+}\n+\n+func TestRunCancellationWithOpenJobs(t *testing.T) {\n+\tctx, cancel := context.WithCancel(context.Background())\n+\tjobs := make(chan Job) // never closed\n+\n+\tout := Run(ctx, jobs, 4, func(ctx context.Context, j Job) (int64, error) {\n+\t\t<-ctx.Done()\n+\t\treturn 0, ctx.Err()\n+\t})\n+\n+\t// Feed a few jobs, then cancel while jobs stays open.\n+\tgo func() {\n+\t\tfor i := 0; i < 4; i++ {\n+\t\t\tselect {\n+\t\t\tcase jobs <- Job{ID: fmt.Sprintf(\"job-%d\", i), Input: int64(i)}:\n+\t\t\tcase <-ctx.Done():\n+\t\t\t\treturn\n+\t\t\t}\n+\t\t}\n+\t}()\n+\n+\ttime.Sleep(10 * time.Millisecond)\n+\tcancel()\n+\n+\tdone := make(chan struct{})\n+\tgo func() {\n+\t\tfor range out {\n+\t\t}\n+\t\tclose(done)\n+\t}()\n+\n+\tselect {\n+\tcase <-done:\n+\tcase <-time.After(2 * time.Second):\n+\t\tt.Fatal(\"Run did not stop promptly after cancellation\")\n+\t}\n+}\n+\n+func TestRunCancellationWithoutReader(t *testing.T) {\n+\tctx, cancel := context.WithCancel(context.Background())\n+\tjobs := make(chan Job, 8)\n+\tfor i := 0; i < 8; i++ {\n+\t\tjobs <- Job{ID: fmt.Sprintf(\"job-%d\", i), Input: int64(i)}\n+\t}\n+\tclose(jobs)\n+\n+\tstarted := make(chan struct{}, 8)\n+\tout := Run(ctx, jobs, 4, func(_ context.Context, j Job) (int64, error) {\n+\t\tstarted <- struct{}{}\n+\t\treturn j.Input, nil\n+\t})\n+\n+\t// Nobody reads out; workers will block trying to deliver results.\n+\tfor i := 0; i < 4; i++ {\n+\t\tselect {\n+\t\tcase <-started:\n+\t\tcase <-time.After(2 * time.Second):\n+\t\t\tt.Fatal(\"workers did not start\")\n+\t\t}\n+\t}\n+\ttime.Sleep(10 * time.Millisecond)\n+\tcancel()\n+\n+\t// The output channel must still be closed promptly even though the\n+\t// caller never reads from it.\n+\tclosed := make(chan struct{})\n+\tgo func() {\n+\t\t// Drain only after cancellation; if Run is stuck this will hang.\n+\t\tfor range out {\n+\t\t}\n+\t\tclose(closed)\n+\t}()\n+\n+\tselect {\n+\tcase <-closed:\n+\tcase <-time.After(2 * time.Second):\n+\t\tt.Fatal(\"Run did not close output promptly after cancellation\")\n+\t}\n+}\n+\n+func TestRunCancellationStopsProcessing(t *testing.T) {\n+\tctx, cancel := context.WithCancel(context.Background())\n+\tjobs := make(chan Job, 100)\n+\tfor i := 0; i < 100; i++ {\n+\t\tjobs <- Job{ID: fmt.Sprintf(\"job-%d\", i), Input: int64(i)}\n+\t}\n+\tclose(jobs)\n+\n+\tvar calls int64\n+\tout := Run(ctx, jobs, 4, func(ctx context.Context, j Job) (int64, error) {\n+\t\tatomic.AddInt64(&calls, 1)\n+\t\t<-ctx.Done()\n+\t\treturn 0, ctx.Err()\n+\t})\n+\n+\ttime.Sleep(10 * time.Millisecond)\n+\tcancel()\n+\n+\tdone := make(chan struct{})\n+\tgo func() {\n+\t\tfor range out {\n+\t\t}\n+\t\tclose(done)\n+\t}()\n+\n+\tselect {\n+\tcase <-done:\n+\tcase <-time.After(2 * time.Second):\n+\t\tt.Fatal(\"Run did not stop promptly after cancellation\")\n+\t}\n+\tif got := atomic.LoadInt64(&calls); got > 4 {\n+\t\tt.Fatalf(\"processor called %d times after cancellation, want at most 4\", got)\n+\t}\n+}\n+\n+func TestRunConcurrentUse(t *testing.T) {\n+\tvar wg sync.WaitGroup\n+\tfor r := 0; r < 8; r++ {\n+\t\twg.Add(1)\n+\t\tgo func(r int) {\n+\t\t\tdefer wg.Done()\n+\t\t\tjobs := make(chan Job, 10)\n+\t\t\tfor i := 0; i < 10; i++ {\n+\t\t\t\tjobs <- Job{ID: fmt.Sprintf(\"%d-%d\", r, i), Input: int64(i)}\n+\t\t\t}\n+\t\t\tclose(jobs)\n+\t\t\tcount := 0\n+\t\t\tfor range Run(context.Background(), jobs, 2, func(_ context.Context, j Job) (int64, error) {\n+\t\t\t\treturn j.Input, nil\n+\t\t\t}) {\n+\t\t\t\tcount++\n+\t\t\t}\n+\t\t\tif count != 10 {\n+\t\t\t\tt.Errorf(\"run %d: got %d results, want 10\", r, count)\n+\t\t\t}\n+\t\t}(r)\n+\t}\n+\twg.Wait()\n+}\n"
+    }
+  },
+  "run_group": "1b90423d8bc64e458fce89eb626ea509"
+}
