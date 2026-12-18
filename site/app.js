@@ -9,7 +9,13 @@
     { key: "concurrency", label: "Concurrency", short: "Conc", max: 8, color: "#f472b6" },
   ];
 
+  function formatTemperature(run) {
+    const t = run.fixed_temperature;
+    return Number.isInteger(t) ? t.toFixed(1) : String(t);
+  }
+
   const badgeHelp = {
+    sampling: ["Fixed temperature override", "The benchmark requested temperature 0. The server used a fixed sampling temperature instead. This can affect answers and generation speed. The run uses the same scoring rules as other entries.", "appliance"],
     native: ["Native", "This engine serves the provider’s version of the model at its supplied precision, with full or exactly preserved working memory (KV). The provider may already have compressed it. Green describes how the engine runs it. It makes no claim about answer quality."],
     lossy: ["Lossy", "The model found a fixed sample of text harder to predict than the historical reference. The label measures that difference. It cannot tell us whether the model file or the engine caused it, or how good a particular answer will be."],
     incomplete: ["Incomplete", "We could not verify every prompt prediction or reading-speed test. This label describes missing evidence. The other measured results still count."],
@@ -17,6 +23,7 @@
 
   function badgeLabel(run) {
     const labels = [];
+    if (run.fixed_temperature != null) labels.push("Temp " + formatTemperature(run));
     if (run.badges.native) labels.push("Native");
     if (run.badges.lossy) labels.push("Lossy (" + run.badges.lossy + ")");
     if (run.badges.incomplete) labels.push("Incomplete");
@@ -29,7 +36,7 @@
 
   const BASE_TITLE = "SparkModelBench · Enntity Labs Inference Leaderboard";
   const MEDALS = { 1: "Gold", 2: "Silver", 3: "Bronze" };
-  const VALID_FIDELITIES = new Set(["all", "native", "lossy", "yellow", "red", "incomplete", "target", "kv", "unknown"]);
+  const VALID_FIDELITIES = new Set(["all", "native", "lossy", "yellow", "red", "incomplete", "target", "kv", "unknown", "fixed-temp", "no-temp-override"]);
   const VALID_CHART_MODES = new Set(["composite", "decode", "prefill", "concurrency", "c4"]);
   const SORT_LABELS = {
     composite: "SparkIndex", engine: "Engine", quality: "Quality", needles: "Needles",
@@ -483,6 +490,7 @@
   function runBadges(run) {
     const {native, lossy, incomplete} = run.badges;
     return [
+      run.fixed_temperature != null ? pill(run, "sampling", "Temp " + formatTemperature(run), "fid-badge fid-sampling", "Server overrides temperature 0 · View sampling details") : "",
       native ? pill(run, "native", "Native", "fid-badge fid-native", "Provider precision preserved") : "",
       lossy ? pill(run, "lossy", "Lossy", "fid-badge fid-" + lossy, "Higher prompt NLL", lossy + " warning") : "",
       incomplete ? pill(run, "incomplete", "Incomplete", "fid-badge fid-incomplete", "Incomplete · Show missing evidence") : "",
@@ -577,7 +585,10 @@
     if (run) {
       const {quality: q, needles: n, fidelity: f} = run.metrics;
       const sub = run.composite.subscores;
-      if (kind === "native") {
+      if (kind === "sampling") {
+        facts.push("Server temperature " + formatTemperature(run) + " · Requested 0");
+        link(receiptUrl(run, "entry.json"), "Sampling disclosure");
+      } else if (kind === "native") {
         facts.push(run.precision_detail, run.precision_note);
         link(receiptUrl(run, "entry.json", "checkpoint_use"), "Tag evidence");
         if (run.precision_source?.startsWith("https://")) link(run.precision_source, "Supporting source");
@@ -619,7 +630,8 @@
         }
       }
     }
-    if (isBadge) link(repo + "#serving-precision", "Badge rules");
+    if (kind === "sampling") link(repo + "#sampling-overrides", "Sampling rules");
+    else if (isBadge) link(repo + "#serving-precision", "Badge rules");
     else if (["quality", "gates", "needles", "nll", "tasks", "recall"].includes(kind)) link(repo + "#reading-quality-and-prompt-nll", "Scoring rules");
     else if (!run || kind === "score") link(repo + "#what-runs", "Benchmark tests");
 
@@ -715,7 +727,9 @@
       if (state.tier !== "all" && r.tp_tier !== state.tier) return false;
       if (state.model !== "all" && r.model_family !== state.model) return false;
       const filter = state.fidelity;
-      if (filter === "yellow" || filter === "red") {
+      if (filter === "fixed-temp" || filter === "no-temp-override") {
+        if ((r.fixed_temperature != null) !== (filter === "fixed-temp")) return false;
+      } else if (filter === "yellow" || filter === "red") {
         if (r.badges.lossy !== filter) return false;
       } else if (filter !== "all" && !r.badges[filter] && !r.precision_flags.includes(filter)) return false;
       if (q) {

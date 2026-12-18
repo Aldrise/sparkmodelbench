@@ -489,6 +489,29 @@ class PrecisionPolicyTest(unittest.TestCase):
         gaps = by_id["qwen38-flash-next-kindlingai-gr8-v120"]["badges"]["incomplete"]
         self.assertEqual(set(gaps), {"long_32k", "prefill"})
 
+    def test_fixed_temperature_disclosure(self):
+        from leaderboard import build as lb
+        import shutil
+        source = lb.RUNS_DIR / 'deepseek-v41-flash-1214-flare-v075-tp4'
+        run, errors = lb.load_and_validate_run(source)
+        self.assertEqual(errors, [])
+        self.assertEqual(run['fixed_temperature'], 1.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / source.name
+            shutil.copytree(source, path)
+            entry = path / 'entry.json'
+            meta = json.loads(entry.read_text())
+            del meta['fixed_temperature']
+            entry.write_text(json.dumps(meta))
+            other, errors = lb.load_and_validate_run(path)
+            self.assertEqual(errors, [])
+            self.assertNotIn('fixed_temperature', other)
+            self.assertEqual(run['metrics'], other['metrics'])
+            for invalid in (True, 0, -1, '1.0', None, float('inf')):
+                entry.write_text(json.dumps(dict(meta, fixed_temperature=invalid)))
+                _, errors = lb.load_and_validate_run(path)
+                self.assertTrue(any('fixed_temperature' in error for error in errors))
+
     def test_receipt_links(self):
         from leaderboard import build as lb
         # The protocol also has a c4 object. A click must land on the measured round.

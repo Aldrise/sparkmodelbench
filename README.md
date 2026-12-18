@@ -71,6 +71,10 @@ Select a badge for its meaning and the evidence behind that run. Badges can appe
 
 The [Qwen3.8-Flash-Next runs](https://enntity.github.io/sparkmodelbench/?model=Qwen3.8-Flash-Next) illustrate the distinction. PlusTen 1.6.14 serves the NVIDIA FP4-Local checkpoint as supplied. SparkQwen 0.9.2 uses additional FP8 and MXFP8 calculations. Both retain BF16 decode KV. Kindling gr8 1.2 has BF16 target KV and [converts dense projections at load](https://github.com/kindlingai/gr8/blob/v1.2.0/engine/runtime/qw38_step.cuh#L989-L996). Its [32K prompt scoring limit](leaderboard/runs/qwen38-flash-next-kindlingai-gr8-v120/result.json#L597) and unverified cold reads explain Incomplete. Its 24/24 retrieval result stands independently.
 
+### Sampling overrides
+
+The harness requests temperature 0 for decode and two-hop retrieval. If the server overrides zero with a fixed positive temperature, set `fixed_temperature` in `entry.json` to the effective numeric value and document the behavior in the notes. Preserve the original request and results. The run stays in the main ranking with the usual scoring rules. Its **Temp** badge shows the effective value. The **Sampling** options in **All badges** let readers include or exclude disclosed overrides. “No override reported” does not verify that the server honored zero.
+
 ### Submitting and reviewing precision
 
 Supply these fields in `entry.json`. This example describes a provider-supplied quant served unchanged.

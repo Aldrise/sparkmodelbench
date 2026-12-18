@@ -352,6 +352,11 @@ def load_and_validate_run(run_dir: Path):
     if entry.get("provenance") not in VALID_PROVENANCE:
         errors.append(f"{run_dir.name}: invalid provenance '{entry.get('provenance')}'")
 
+    if "fixed_temperature" in entry:
+        temp = entry["fixed_temperature"]
+        if type(temp) not in (float, int) or not 0 < temp < math.inf:
+            errors.append(f"{run_dir.name}: fixed_temperature must be a finite positive number")
+
     if "lanes" not in result or "appliance" not in result:
         errors.append(f"{run_dir.name}: result.json missing 'lanes' or 'appliance'")
         return None, errors
@@ -637,6 +642,7 @@ def load_and_validate_run(run_dir: Path):
         "memory_range": entry.get("memory_range", ""),
         "precision_short": entry["precision_short"],
         "precision": entry["precision"],
+        **({"fixed_temperature": entry["fixed_temperature"]} if "fixed_temperature" in entry else {}),
         "precision_flags": flags,
         "checkpoint_use": entry["checkpoint_use"],
         "_prefill_gaps": policy.prefill_gaps(prefill_lane, appliance.get("context_limit")),
