@@ -2,7 +2,7 @@
 
 December 18, 2026 · 95B-A7B Preview · TP1 · 128 GB GB10 · SparkModelBench 2.1
 
-## Seven recipes at 2,200 MHz
+## Nine recipes at 2,200 MHz
 
 The Enntity house protocol leaves the GPU clock range at 300–2,200 MHz throughout a run. We verified the ceiling with GPU telemetry (1–3 s sampling). All runs used the same [Mistral checkpoint](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/tree/734979ee6f2e51b194a223139ce58b00f7a6dde2), low reasoning effort, and all seven requested lanes. Each recipe ran on one Spark with a fresh server.
 
@@ -10,7 +10,9 @@ SparkIndex uses the public board references at publication. The GPU clock policy
 
 | Recipe and card | SparkIndex | Code | Prose | Structured | C8 | Quality | Retrieval |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [SparkChonk 0.3.0 (Spark)](../leaderboard/runs/nemochonk-nano-95b-a7b-sparkchonk-030-dgx-spark-tp1-2200/CARD.md) | 94.0 | 71.0 | 66.6 | 104.1 | 240.6 | 11/12 | 24/24 |
 | [SparkChonk 0.2.0](../leaderboard/runs/nemochonk-nano-95b-a7b-sparkchonk-020-dgx-spark-tp1-2200/CARD.md) | 85.3 | 59.1 | 55.0 | 68.4 | 256.6 | 11/12 | 24/24 |
+| [SparkChonk 0.3.0 (Strict, Native)](../leaderboard/runs/nemochonk-nano-95b-a7b-sparkchonk-030-strict-dgx-spark-tp1-2200/CARD.md) | 81.8 | 43.8 | 40.4 | 69.7 | 192.1 | 11/12 | 24/24 |
 | [SparkChonk 0.2.0-rc.1](../leaderboard/runs/nemochonk-nano-95b-a7b-sparkchonk-020-rc1-dgx-spark-tp1-2200/CARD.md) | 78.0 | 67.6 | 62.9 | 78.9 | 120.7 | 11/12 | 24/24 |
 | [ChonkEngine v7](../leaderboard/runs/nemochonk-nano-95b-a7b-chonkengine-v7-d856f63-dgx-spark-tp1-2200/CARD.md) | 74.5 | 81.6 | 81.3 | 110.1 | 179.6 | 11/12 | 24/24 |
 | [ar33s08 Humming](../leaderboard/runs/nemochonk-nano-95b-a7b-ar33s08-humming-897793c-dgx-spark-tp1-2200/CARD.md) | 63.7 | 64.6 | 57.8 | 80.3 | 178.2 | 11/12 | 24/24 |
@@ -20,7 +22,9 @@ SparkIndex uses the public board references at publication. The GPU clock policy
 
 | Original receipt | Decode checks | Full C4 rounds | 32K cold prefill, tok/s | Short NLL | 32K NLL |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| [SparkChonk 0.3.0 (Spark)](../leaderboard/runs/nemochonk-nano-95b-a7b-sparkchonk-030-dgx-spark-tp1-2200/result.json) | 15/15 | 3/3 | 6,181 | 1.4587 | 0.6511 |
 | [SparkChonk 0.2.0](../leaderboard/runs/nemochonk-nano-95b-a7b-sparkchonk-020-dgx-spark-tp1-2200/result.json) | 15/15 | 3/3 | 5,869 | 1.4521 | 0.6462 |
+| [SparkChonk 0.3.0 (Strict, Native)](../leaderboard/runs/nemochonk-nano-95b-a7b-sparkchonk-030-strict-dgx-spark-tp1-2200/result.json) | 15/15 | 3/3 | 4,238 | 1.4487 | 0.6456 |
 | [SparkChonk 0.2.0-rc.1](../leaderboard/runs/nemochonk-nano-95b-a7b-sparkchonk-020-rc1-dgx-spark-tp1-2200/result.json) | 15/15 | 3/3 | 4,765 | 1.5073 | 0.6851 |
 | [ChonkEngine v7](../leaderboard/runs/nemochonk-nano-95b-a7b-chonkengine-v7-d856f63-dgx-spark-tp1-2200/result.json) | 15/15 | 3/3 | — | — | — |
 | [ar33s08 Humming](../leaderboard/runs/nemochonk-nano-95b-a7b-ar33s08-humming-897793c-dgx-spark-tp1-2200/result.json) | 15/15 | — | 2,498∗ | 1.4592 | 0.6517 |
