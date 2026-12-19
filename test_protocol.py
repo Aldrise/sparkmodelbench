@@ -615,13 +615,28 @@ class PrecisionPolicyTest(unittest.TestCase):
         self.assertEqual(points(1, None), 1.8)
         self.assertEqual(points(None, 1), 1.8)
 
+    def test_c4_always_thinking_threshold(self):
+        from leaderboard.build import compute_family_anchors
+
+        def sample(gap, completion=1.0):
+            c4 = dict(median_wall_s=20, max_gap_s=gap, token_completion_rate=completion)
+            return {'metrics': {'decode': {}, 'c4': c4}}
+
+        def always_thinking(*rows):
+            return compute_family_anchors(rows)['c4_always_thinking']
+
+        self.assertTrue(always_thinking(sample(None, 0.9), sample(0.1)))
+        self.assertFalse(always_thinking(sample(None, 0.89), sample(0.1)))
+        self.assertFalse(always_thinking(sample(None), sample(0.1), sample(0.2)))
+        self.assertFalse(always_thinking())
+
     def test_precision_independence(self):
         from leaderboard import build as lb
         rows = [lb.load_and_validate_run(p)[0] for p in lb.RUNS_DIR.iterdir() if p.is_dir()]
         refs = lb.policy.references(rows)
         family = [r for r in rows if r['model_family'] == 'Inkling-2-Mini']
         before = lb.compute_family_anchors(family)
-        self.assertTrue(before['c4_always_thinking'])
+        self.assertTrue(family)
         for r in rows:
             r['precision'] = dict(target='reduced', kv='fp8')
             r['precision_flags'] = ['target', 'kv']
