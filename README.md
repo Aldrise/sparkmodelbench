@@ -48,7 +48,7 @@ Open `CARD.md` for the combined report. The original RigMark card, JSON and per-
 
 ## Public leaderboard
 
-Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling**. New house runs use this cap by default. The leaderboard shows the reported GPU clock policy beside the hardware. [NemoChonk Nano recipes on one DGX Spark](docs/nemochonk-nano-dgx-spark-20261218.md) compares house runs (including SparkChonk 0.2.0) with earlier uncapped measurements. Public SparkIndex uses measured performance without a clock-rate multiplier.
+Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling**. New house runs use this cap by default. The leaderboard shows the reported GPU clock policy beside the hardware. [NemoChonk Nano recipes on one DGX Spark](docs/nemochonk-nano-dgx-spark-20261218.md) compares house runs (including SparkChonk 0.3.0 Spark & Strict Native) with earlier uncapped measurements. Public SparkIndex uses measured performance without a clock-rate multiplier.
 
 The interactive leaderboard at [enntity.github.io/sparkmodelbench](https://enntity.github.io/sparkmodelbench/) is built from unedited `result.json` bundles under `leaderboard/runs/`. To submit a run, add `leaderboard/runs/<slug>/` with [precision metadata](#submitting-and-reviewing-precision) in `entry.json` and `result.json` (plus optional `concurrency.json`), run `python3 leaderboard/build.py --check`, and open a pull request.
 
