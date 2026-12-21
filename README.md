@@ -105,7 +105,7 @@ Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badg
 
 ## Reading quality and prompt NLL
 
-SparkIndex 2.1 keeps the same workloads and weights. Serving precision never selects a scoring reference, determines C4 behavior or adds a penalty. If the runner reports a C4 transport error, the original receipt retains the failure. The failed requests earn no C4 points and cannot set the speed reference.
+SparkIndex 2.2 keeps the same workloads, weights and prompt NLL rules as 2.1. Prefix replay scales continuously on a log scale from `0/6` at `1.0×` speedup up to full `6/6` at `min(30×, cold_ttft / 0.25s)` so fast cold-prefill engines do not hit a cliff just above `0.25s`, and equal one-decimal display scores break table/chart ordering ties by unrounded `total_exact` rather than run ID (while still sharing their medal place). Serving precision never selects a scoring reference, determines C4 behavior or adds a penalty. If the runner reports a C4 transport error, the original receipt retains the failure. The failed requests earn no C4 points and cannot set the speed reference.
 
 - **Task outcomes and gates, 25 points.** RigMark Quality artefact checks count for 20 points across 12 tasks. Decode completion gates count for 5. Conversation finish is reported separately. A single run gives one outcome per task.
 - **Retrieval, 12 points.** The seeded two-hop queries test exact answers. Multiply the pass fraction by 12 and by the depth-coverage factor `0.85 + 0.15 × fraction of depths run`.

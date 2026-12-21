@@ -52,7 +52,8 @@ FIDELITY_UNVERIFIED_CREDIT = 0.45
 # that still completed long-context C4 or 2-hop needle prompts.
 PREFILL_UNVERIFIED_CREDIT = 0.25
 
-# Replay cache scoring: <= 0.25s TTFT or >= 30x speedup over cold TTFT earns full credit.
+# Replay cache scoring: full credit at <= 0.25s TTFT or >= 30x speedup,
+# interpolated continuously on a log scale from 1.0x to min(30x, cold_ttft / 0.25s).
 REPLAY_INSTANT_TTFT_S = 0.25
 REPLAY_FULL_SPEEDUP = 30.0
 PREFILL_SCORED_DEPTHS = ("8192", "32768", "65536", "131072")
@@ -163,7 +164,8 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
       - Long-Context Prefill & Replay (15 pts):
             9 * mean(cold_d / best_cold_d across depths run) * (0.85 + 0.15 * depths_run / max_depths)
                 (or 25% = 2.25 conservative credit on chat-only engines that passed long-context lanes)
-            + 6 * log_speedup_score(cold_ttft / replay_ttft; full 6 at <=0.25s or >=30x; 0 at <=1x)
+            + 6 * log_speedup_score(cold_ttft / replay_ttft; full 6 at <=0.25s or >=30x,
+                interpolated smoothly on log scale from 1x to min(30x, cold_ttft / 0.25s))
       - Interactive Decode (12 pts): 12 * (geomean(code, prose, struct) / best_family_geomean)
       - Multi-Stream Concurrency (8 pts): 8 * ((0.4*C4 + 0.6*C8) / best_family_conc)
     """
@@ -266,10 +268,13 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
             cold_t = row["cold_ttft_s"]
             speedup = cold_t / max(rep_t, 0.001)
             replay_speedup = _round(speedup, 1)
-            if rep_t <= REPLAY_INSTANT_TTFT_S:
-                replay_pts = 6.0
-            elif speedup > 1.0:
-                replay_pts = 6.0 * min(1.0, max(0.0, math.log(speedup) / math.log(REPLAY_FULL_SPEEDUP)))
+            if speedup > 1.0:
+                # Target speedup for full 6/6 credit is whichever is reached first:
+                # 30x speedup or 0.25s absolute replay TTFT, avoiding a step cliff at 0.25s.
+                target_speedup = min(REPLAY_FULL_SPEEDUP, cold_t / REPLAY_INSTANT_TTFT_S)
+                if target_speedup <= 1.0:
+                    target_speedup = REPLAY_FULL_SPEEDUP
+                replay_pts = 6.0 * min(1.0, max(0.0, math.log(speedup) / math.log(target_speedup)))
             break
     p_prefill = cold_pts + replay_pts
 
@@ -287,6 +292,7 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
     total = p_quality + p_fidelity + p_c4 + p_prefill + p_decode + p_conc
     return {
         "total": round(total, 1),
+        "total_exact": round(total, 4),
         "pillars": {
             "quality": round(p_quality, 1),
             "fidelity": round(p_fidelity, 1),
@@ -725,11 +731,15 @@ def build(check_only=False):
         pkg_key = (r["model_family"], r["tp_tier"], r["package"])
         by_package.setdefault(pkg_key, []).append(r)
 
+    def _exact_total(run):
+        comp = run["composite"]
+        return comp.get("total_exact", comp["total"])
+
     for pkg_runs in by_package.values():
-        pkg_runs.sort(key=lambda r: (-r["composite"]["total"], r["date"], r["id"]))
-        # Tie-break equal SparkIndex by newest date descending
-        best_score = pkg_runs[0]["composite"]["total"]
-        tied = [r for r in pkg_runs if r["composite"]["total"] == best_score]
+        pkg_runs.sort(key=lambda r: (-_exact_total(r), r["date"], r["id"]))
+        # Tie-break equal exact SparkIndex by newest date descending
+        best_score = _exact_total(pkg_runs[0])
+        tied = [r for r in pkg_runs if _exact_total(r) == best_score]
         tied.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
         winner = tied[0]
         hist_count = len(pkg_runs) - 1
@@ -749,7 +759,7 @@ def build(check_only=False):
     for run in runs:
         run["badges"] = policy.run_badges(run, run.pop("_prefill_gaps"))
 
-    runs.sort(key=lambda r: (not r["is_current_best"], -r["composite"]["total"], r["id"]))
+    runs.sort(key=lambda r: (not r["is_current_best"], -_exact_total(r), r["id"]))
 
     families = sorted({r["model_family"] for r in runs})
     hardware_groups = sorted({r["hardware_group"] for r in runs})
@@ -776,7 +786,7 @@ def build(check_only=False):
         "schema_version": 8,
         "badge_thresholds": {"yellow_above": policy.NLL_TOLERANCE, "red_above": policy.NLL_RED},
         "reference_lines": reference_lines,
-        "scoring_version": "2.1",
+        "scoring_version": "2.2",
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
         "scoring_weights": SCORING_WEIGHTS,
         "fidelity_anchors": fidelity_anchors,
