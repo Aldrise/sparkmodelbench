@@ -370,6 +370,55 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(s_fast["pillars"]["c4"], 20.0)
         self.assertGreater(s_fast["pillars"]["c4"], s_leak["pillars"]["c4"])
 
+        # 3. Replay scoring is continuous across REPLAY_INSTANT_TTFT_S (0.25s),
+        # strictly monotonic in replay TTFT, and awards 0 when speedup <= 1.0 even below 0.25s.
+        def _replay_score(cold_t, rep_t):
+            m = _base_metrics(prefill={
+                "32768": {"cold_tokens_s": 32768.0 / cold_t, "cold_ttft_s": cold_t, "replay_ttft_s": rep_t},
+            })
+            return lb.compute_composite(m, fid_anc, fam_anc)["subscores"]["replay"]
+
+        # Fast cold prefill (2.17s): 0.25s -> 6.0, 0.294s -> smooth ~5.5 (not a 2.5-pt cliff!)
+        self.assertEqual(_replay_score(2.17, 0.02), 6.0)
+        self.assertEqual(_replay_score(2.17, 0.25), 6.0)
+        r_260 = _replay_score(2.17, 0.26)
+        r_294 = _replay_score(2.17, 0.294)
+        r_500 = _replay_score(2.17, 0.50)
+        self.assertGreater(r_260, 5.8)
+        self.assertLess(r_260, 6.0)
+        self.assertGreater(r_294, 5.4)
+        self.assertLess(r_294, r_260)
+        self.assertLess(r_500, r_294)
+        self.assertEqual(_replay_score(2.17, 2.17), 0.0)
+        # No free replay credit when cold_t <= 0.25s and there is no cache speedup
+        self.assertEqual(_replay_score(0.20, 0.20), 0.0)
+        # Slow cold prefill (>= 7.5s) still requires 30x speedup for full 6.0 credit
+        self.assertEqual(_replay_score(15.0, 0.50), 6.0)
+        self.assertLess(_replay_score(15.0, 0.60), 6.0)
+
+        # 4. Unrounded total_exact preserves sub-0.1 ordering on rounded display ties.
+        m_low = _base_metrics(decode={"code": {"tokens_s": 79.7}, "prose": {"tokens_s": 30.0}, "structured": {"tokens_s": 120.0}})
+        m_high = _base_metrics(decode={"code": {"tokens_s": 79.9}, "prose": {"tokens_s": 30.0}, "structured": {"tokens_s": 120.0}})
+        s_low = lb.compute_composite(m_low, fid_anc, fam_anc)
+        s_high = lb.compute_composite(m_high, fid_anc, fam_anc)
+        self.assertEqual(s_low["total"], s_high["total"])
+        self.assertGreater(s_high["total_exact"], s_low["total_exact"])
+
+    def test_build_orders_by_total_exact(self):
+        from leaderboard import build as lb
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(dir=lb.ROOT) as tmp:
+            path = Path(tmp) / "board.json"
+            with patch.object(lb, "OUT_PATH", path):
+                self.assertEqual(lb.build(), 0)
+            payload = json.loads(path.read_text())
+        active = [r for r in payload["runs"] if r["is_current_best"]]
+        for prev, curr in zip(active, active[1:]):
+            self.assertGreaterEqual(prev["composite"]["total_exact"], curr["composite"]["total_exact"],
+                                    f"{prev['id']} ({prev['composite']['total_exact']}) before {curr['id']} ({curr['composite']['total_exact']})")
+            if prev["composite"]["total_exact"] == curr["composite"]["total_exact"]:
+                self.assertLessEqual(prev["id"], curr["id"])
+
 
 class PrecisionPolicyTest(unittest.TestCase):
     def test_precision_contradictions_need_evidence(self):

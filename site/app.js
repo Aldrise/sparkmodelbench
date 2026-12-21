@@ -84,12 +84,16 @@
     return groups;
   }
 
+  function compositeSortScore(run) {
+    return run.composite?.total_exact ?? run.composite?.total ?? null;
+  }
+
   // Rank current packages once, before any search, filter or display sort.
   function sparkIndexStandings(runs) {
     const groups = groupRuns(runs.filter(r => r.is_current_best !== false));
     const standings = new Map();
     for (const group of groups.values()) {
-      group.sort((a, b) => b.composite.total - a.composite.total);
+      group.sort((a, b) => (compositeSortScore(b) ?? 0) - (compositeSortScore(a) ?? 0));
       let rank;
       group.forEach((run, i) => {
         // Equal published scores share a place, e.g. 1, 2, 2, 4.
@@ -389,7 +393,7 @@
         if ((b.is_current_best !== false) !== (a.is_current_best !== false)) {
           return b.is_current_best !== false ? 1 : -1;
         }
-        return (b.date || "").localeCompare(a.date || "") || (b.composite?.total || 0) - (a.composite?.total || 0);
+        return (b.date || "").localeCompare(a.date || "") || (compositeSortScore(b) ?? 0) - (compositeSortScore(a) ?? 0);
       });
   }
 
@@ -685,7 +689,7 @@
     const m = run.metrics;
     switch (key) {
       case "composite":
-        return run.composite?.total ?? null;
+        return compositeSortScore(run);
       case "engine":
         return `${run.engine_display} ${run.model_display}`.toLowerCase();
       case "quality":
@@ -1317,7 +1321,7 @@
   }
 
   function renderCompositeChart(container, legend, runs) {
-    const sorted = [...runs].sort((a, b) => (b.composite?.total || 0) - (a.composite?.total || 0));
+    const sorted = [...runs].sort((a, b) => (compositeSortScore(b) ?? 0) - (compositeSortScore(a) ?? 0));
     const rowH = 34;
     const padL = 220;
     const padR = 76;
