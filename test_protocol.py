@@ -404,6 +404,51 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(s_low["total"], s_high["total"])
         self.assertGreater(s_high["total_exact"], s_low["total_exact"])
 
+    def test_quality_speed_reference_cohort(self):
+        from leaderboard import build as lb
+
+        def run(seconds, family="A", tier="tp2", current=True, **changes):
+            task = dict(task="python-expiry", passed=True, finished=True, wall_s=seconds)
+            task.update(changes)
+            return dict(model_family=family, tp_tier=tier, is_current_best=current,
+                        metrics={"quality": {"tasks": [task]}})
+
+        refs = lb.task_references([
+            run(10), run(30), run(1, current=False), run(1, passed=False),
+            run(60, finished=False), run(0), run(None), run(float("inf")),
+            run(3, family="B"), run(80, tier="tp4"), run(7, task="go-worker-pool"),
+        ])
+        self.assertEqual(refs[("A", "tp2")], {"python-expiry": (20, 2), "go-worker-pool": (7, 1)})
+        self.assertEqual(refs[("B", "tp2")]["python-expiry"], (3, 1))
+        self.assertEqual(refs[("A", "tp4")]["python-expiry"], (80, 1))
+
+    def test_quality_speed_split_and_timeout(self):
+        from leaderboard import build as lb
+        run, errors = lb.load_and_validate_run(lb.RUNS_DIR / "glm-kindlingai-gr8-v120")
+        self.assertFalse(errors)
+        metrics = run["metrics"]
+        tasks = [dict(task=k, passed=True, finished=True, wall_s=10) for k in sorted(lb.QUALITY_TASKS)]
+        metrics.update(quality=dict(tasks=tasks, passed=12, total=12), gates_passed=15, gates_total=15)
+        refs = lb.task_references([run])[run["model_family"], run["tp_tier"]]
+
+        def score():
+            return lb.compute_composite(metrics, task_refs=refs)
+
+        self.assertEqual(score()["pillars"]["quality"], 25)
+        self.assertEqual(score()["subscores"]["task_speed"], 4)
+        self.assertEqual(lb.task_speed_fraction(tasks[0], 20), 1)
+        self.assertEqual(lb.task_speed_fraction(tasks[0], 5), 0.5)
+        tasks[0].update(finished=False, failure="TimeoutError")
+        self.assertEqual(score()["subscores"]["task_checks"], 16)
+        self.assertEqual(score()["subscores"]["task_speed"], 3.6667)
+        self.assertEqual(score()["subscores"]["decode_gates"], 5)
+        tasks[1].update(passed=False, wall_s=0.1)
+        metrics["quality"]["passed"] = 11
+        self.assertEqual(score()["subscores"]["task_speed"], 3.3333)
+        self.assertEqual(score()["subscores"]["task_checks"], 14.6667)
+        metrics["quality"] = dict(tasks=[], passed=0, total=0)
+        self.assertEqual(score()["pillars"]["quality"], 5)
+
     def test_build_orders_by_total_exact(self):
         from leaderboard import build as lb
         from unittest.mock import patch
@@ -412,6 +457,17 @@ class ProtocolTest(unittest.TestCase):
             with patch.object(lb, "OUT_PATH", path):
                 self.assertEqual(lb.build(), 0)
             payload = json.loads(path.read_text())
+        self.assertEqual(payload["scoring_version"], "2.3")
+        refs = lb.task_references(payload["runs"])
+        for run in payload["runs"]:
+            group = refs.get((run["model_family"], run["tp_tier"]), {})
+            for task in run["metrics"]["quality"]["tasks"]:
+                self.assertEqual((task["median_s"], task["reference_count"]),
+                                 group.get(task["task"], (None, 0)))
+                if not task["passed"] or not task["finished"]:
+                    self.assertEqual(task["speed_fraction"], 0)
+                elif run["is_current_best"] and task["reference_count"] == 1 and lb.timed_pass(task):
+                    self.assertEqual(task["speed_fraction"], 1)
         active = [r for r in payload["runs"] if r["is_current_best"]]
         for prev, curr in zip(active, active[1:]):
             self.assertGreaterEqual(prev["composite"]["total_exact"], curr["composite"]["total_exact"],

@@ -564,20 +564,24 @@
     return repo + "/blob/main/leaderboard/nll_references.json" + (line ? "#L" + line : "");
   }
 
+  function qualityBreakdown(sub) {
+    return `${fmt(sub.task_checks, 2)}/16 correctness · ${fmt(sub.task_speed, 2)}/4 task speed · ${fmt(sub.decode_gates, 2)}/5 decode gates`;
+  }
+
   const tagHelp = {
-    quality: ["Task checks", "The tests check the work the model produced, such as whether its code passes tests. More passes are better. Together they count for up to 20 points.", "quality"],
+    quality: ["Task checks", "The 12 work checks earn up to 16 points. Passing tasks that finish earn up to 4 more for speed. A timeout keeps any correctness credit but earns no speed credit.", "quality"],
     gates: ["Completion checks", "These checks ask whether the model finished the required output in the speed tests. They count for up to 5 points. Passing them alone says little about the correctness of an answer.", "decode"],
     cold: ["Cold start", "The server reported zero reused input tokens. It read the prompt from scratch, which makes the timing easier to compare.", "prefill"],
     unverified: ["Unverified cold start", "We could not confirm zero reuse of earlier work. The timing may include a head start.", "prefill"],
     needles: ["Finding facts in long text", "The model must follow two clues to return the right eight-digit number. More correct answers and testing more text lengths earn up to 12 points.", "needles"],
     nll: ["Prompt NLL", "NLL measures how surprising a fixed text was to the model. A minus sign means the model predicted that text better than the reference. The table shows the largest difference, keeping its sign. Scores fall only for increases above 0.015 or invalid values.", "fidelity"],
-    score: ["SparkIndex", "Higher is better. Tasks, completion, recall and prompt scores contribute up to 45 points. Speed and responsiveness contribute up to 55. Compare runs of the same model on similar hardware.", "lanes"],
+    score: ["SparkIndex", "Task checks, task speed, decode gates, recall and prompt scores contribute up to 45 points. Serving performance contributes up to 55. Compare runs of the same model on similar hardware.", "lanes"],
     history: ["Version history", "The default board shows the highest scoring run for each package in this group. History keeps the other measurements available. The label carries no penalty.", "lanes"],
     variant: ["Model variant", "This is the specific version of the model tested in this group. The name carries no score adjustment.", "appliance"],
     vendor: ["Engine publisher", "Enntity makes this engine and maintains the leaderboard. The same scoring and precision rules apply to every publisher.", "appliance"],
     c4: ["Four overlapping requests", "Four long requests start one second apart. We measure how quickly the server handles them and whether it keeps answering as more work arrives. Partial means the round missed a completion check.", "c4"],
     hardware: ["Hardware group", "TP tells you how many processors share the model. TP=1 uses one processor. TP=2 uses two. The memory class describes the group. Open a run to see its hardware and estimated memory range."],
-    tasks: ["Task quality and completion", "Up to 20 points come from passing the task checks and 5 from completing the requested outputs in the speed tests."],
+    tasks: ["Task quality and completion", "Quality checks earn 16 points, task speed earns 4 and decode completion gates earn 5. Speed is scored per successful, finished task against the median for the same model and hardware tier. A sole successful finisher gets full speed credit."],
     recall: ["Recall and prompt NLL", "Finding facts in long text earns up to 12 points. Predicting the words of a fixed text earns up to 4 points each for short and long inputs."],
     prefill: ["Reading and reusing text", "We send the same prompt twice and compare the time to the first token. At 1.0×, both requests took about the same time to start answering. Timing alone cannot tell us whether caching was enabled."],
     decode: ["Writing speed", "This measures how quickly the model writes code, prose and structured text for one user. Higher is faster."],
@@ -633,6 +637,7 @@
         if (f?.long_32k_delta_nll == null || f?.short_delta_nll == null) body.push("A missing comparison gets a fixed allowance of 1.8 out of 4. That tells us nothing about quality on that text.");
         link(referenceUrl(run), "Reference values");
       }
+      if (kind === "quality" || kind === "score") facts.push(qualityBreakdown(sub));
       if (kind === "quality" && q.has_footnote) facts.push(run.quality_note);
       if (kind === "quality" && q.has_footnote) link(receiptUrl(run, "quality_review.json"), "Reviewed checks");
       if (kind !== "incomplete") {
@@ -1125,7 +1130,7 @@
             <tr>
               <th class="col-rank" aria-label="SparkIndex rank" title="SparkIndex rank within this model and hardware tier">#</th>
               ${thHtml("engine", "Engine &amp; Precision", "", false)}
-              ${thHtml("composite", "SparkIndex", "/ 100")}
+              ${thHtml("composite", "SparkIndex", "v2.3 · 100 pts")}
               ${thHtml("quality", "Quality", "12 tasks")}
               ${thHtml("needles", "Needles", "2-hop")}
               ${thHtml("fidelity_nll", "Prompt NLL", "max Δ")}
@@ -1273,7 +1278,7 @@
 
     const mode = state.chartModeByModel.get(ck) || "composite";
     if (mode === "composite") {
-      caption.textContent = "SparkIndex 6-pillar breakdown (0–100 · 45% quality/recall/NLL + 55% per-model serving)";
+      caption.textContent = "SparkIndex 2.3 breakdown (0–100 · 45% quality/recall/NLL + 55% per-model serving)";
       renderCompositeChart(slot, legend, runs);
     } else if (mode === "decode") {
       caption.textContent = "Median single-stream decode throughput (tok/s, higher is better)";
@@ -1566,6 +1571,7 @@
           ).join("")}
         </div>
         <div class="subscore-strip">
+          <span>${esc(qualityBreakdown(sub))}</span>
           <span>${esc(fidSubTxt)}</span>
           <span>${esc(c4SubTxt)}</span>
           <span>${esc(prefSubTxt)}</span>
@@ -1641,9 +1647,10 @@
     if (m.quality.tasks.length) {
       sections.push(`<div class="drawer-section">
         ${m.quality.has_footnote ? `<p>Raw artefacts ${m.quality.raw_passed}/${m.quality.total} · <a href="${receiptUrl(r, "quality_review.json")}">Reviewed checks</a></p>` : ""}
-        <h3>RigMark Quality (${m.quality.passed}/${m.quality.total}${m.quality.has_footnote ? "*" : ""} passed · ${fmt(m.quality.total_wall_s, 1)} s total)</h3>
+        <h3>RigMark Quality (${m.quality.passed}/${m.quality.total}${m.quality.has_footnote ? "*" : ""} passed · ${m.quality.tasks.filter(t => t.finished).length}/${m.quality.total} finished · ${fmt(m.quality.total_wall_s, 1)} s total)</h3>
+        <p>Speed credit is the share of each task’s ⅓ point earned. The median includes only successful finishers for this model and tier. A sole successful finisher earns 100%. A timeout earns 0% even when the work passes.</p>
         <table class="sub-table">
-          <thead><tr><th>Task</th><th>Passed</th><th>Finished</th><th class="num">Seconds</th><th class="num">Output tokens</th></tr></thead>
+          <thead><tr><th>Task</th><th>Passed</th><th>Finished</th><th class="num">Seconds</th><th class="num">Median (s)</th><th class="num">Finishers</th><th class="num">Speed credit</th><th class="num">Output tokens</th></tr></thead>
           <tbody>
             ${m.quality.tasks
               .map(
@@ -1652,6 +1659,9 @@
               <td>${pill(r, "quality", (t.passed ? "Pass" : "Fail") + (t.raw_passed !== t.passed ? "*" : ""), `badge ${t.passed ? "badge-pass" : "badge-fail"}`, "", t.task)}</td>
               <td>${t.finished ? "Yes" : esc(t.failure || "No")}</td>
               <td class="num">${fmt(t.wall_s, 2)}</td>
+              <td class="num">${fmt(t.median_s, 3)}</td>
+              <td class="num">${fmtInt(t.reference_count)}</td>
+              <td class="num">${fmt(t.speed_fraction * 100, 1)}%</td>
               <td class="num">${fmtInt(t.tokens)}</td>
             </tr>`
               )
@@ -1975,7 +1985,7 @@
     });
 
     try {
-      const res = await fetch("data/leaderboard.json?v=8.1", { cache: "no-cache" });
+      const res = await fetch("data/leaderboard.json?v=8.2", { cache: "no-cache" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       state.data = await res.json();
       state.data.model_families.sort(naturalOrder.compare);
