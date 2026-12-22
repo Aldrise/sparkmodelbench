@@ -105,9 +105,17 @@ Schema 8 exposes `badges.native`, `badges.lossy` (yellow, red or null) and `badg
 
 ## Reading quality and prompt NLL
 
-SparkIndex 2.2 keeps the same workloads, weights and prompt NLL rules as 2.1. Prefix replay scales continuously on a log scale from `0/6` at `1.0×` speedup up to full `6/6` at `min(30×, cold_ttft / 0.25s)` so fast cold-prefill engines do not hit a cliff just above `0.25s`, and equal one-decimal display scores break table/chart ordering ties by unrounded `total_exact` rather than run ID (while still sharing their medal place). Serving precision never selects a scoring reference, determines C4 behavior or adds a penalty. If the runner reports a C4 transport error, the original receipt retains the failure. The failed requests earn no C4 points and cannot set the speed reference.
+**SparkIndex 2.3** assigns 16 points to correct work and 4 to timely completion. The 5 decode gate points and all other scoring components stay unchanged. The same formula applies to current and historical runs.
 
-- **Task outcomes and gates, 25 points.** RigMark Quality artefact checks count for 20 points across 12 tasks. Decode completion gates count for 5. Conversation finish is reported separately. A single run gives one outcome per task.
+**Task timing.** Each of the 12 RigMark Quality tasks awards `16/12` points for passing its work checks, even if the conversation times out. A passing task that finishes with a valid positive wall time also earns `(4/12) × min(1, median seconds / run seconds)`. Wall time includes grading. Failures, unfinished conversations and missing timings earn zero speed points. Missing tasks earn no points. A fast failure cannot improve the score.
+
+For each task we take the median of successful finishers within the same model family and hardware tier. A sole successful finisher gets full speed credit. A run taking twice the median earns half speed credit. We pool clock settings and reasoning efforts. Each package contributes at most one run.
+
+The builder first selects one run per package with full speed credit for each timed pass. It uses those task medians to select the best runs again, then recalculates the published medians and serving references from the selected runs. Archived runs use the same references without contributing to them. If no current run finished a task successfully, a timed pass in history gets full speed credit.
+
+**Other scoring rules.** Prefix replay scales continuously on a log scale from `0/6` at `1.0×` speedup up to full `6/6` at `min(30×, cold_ttft / 0.25s)` so fast cold-prefill engines do not hit a cliff just above `0.25s`, and equal one-decimal display scores break table/chart ordering ties by unrounded `total_exact` rather than run ID (while still sharing their medal place). Serving precision never selects a scoring reference, determines C4 behavior or adds a penalty. If the runner reports a C4 transport error, the original receipt retains the failure. The failed requests earn no C4 points and cannot set the speed reference.
+
+- **Task outcomes and gates, 25 points.** RigMark Quality contributes up to 16 points for work checks and 4 for speed across 12 tasks. Decode completion gates count for 5.
 - **Retrieval, 12 points.** The seeded two-hop queries test exact answers. Multiply the pass fraction by 12 and by the depth-coverage factor `0.85 + 0.15 × fraction of depths run`.
 - **Prompt NLL, 8 points.** Score the 46 short chunks and the contiguous long document separately, at 4 points each. Skip the first 32 tokens of each prompt. Divide summed negative log probabilities by the number of scored tokens. Lower mean NLL means the endpoint assigned greater geometric mean probability to the observed tokens. It cannot establish full-distribution agreement, generated quality or which part of the serving stack caused a difference.
 

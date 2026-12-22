@@ -144,11 +144,42 @@ def compute_family_anchors(family_runs):
     }
 
 
-def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
+QUALITY_TASKS = frozenset(policy.PLAN["quality_tasks"])
+
+
+def timed_pass(task):
+    seconds = task.get("wall_s")
+    return (task["passed"] and task["finished"] and type(seconds) in (int, float)
+            and 0 < seconds < math.inf)
+
+
+def task_references(runs):
+    """One current measurement per package, split by model, tier and task."""
+    samples = {}
+    for run in runs:
+        if not run["is_current_best"]:
+            continue
+        group = (run["model_family"], run["tp_tier"])
+        for task in run["metrics"]["quality"]["tasks"]:
+            if timed_pass(task):
+                samples.setdefault(group, {}).setdefault(task["task"], []).append(task["wall_s"])
+    return {group: {name: (median(times), len(times)) for name, times in tasks.items()}
+            for group, tasks in samples.items()}
+
+
+def task_speed_fraction(task, reference):
+    if not timed_pass(task):
+        return 0.0
+    # A sole finisher is its own median. An archived pass without a live
+    # comparator also gets full credit rather than an arbitrary time limit.
+    return min(1.0, reference / task["wall_s"]) if reference is not None else 1.0
+
+
+def compute_composite(metrics, fidelity_anchor=None, family_anchor=None, task_refs=None):
     """Compute transparent 0-100 SparkIndex composite score with 6 pillars.
 
-    45% Absolute Quality, Long-Context Recall & Prompt NLL:
-      - Agentic Quality & Gates (25 pts): 20 * (12-task quality pass rate)
+    45% Task Outcomes, Speed, Gates, Long-Context Recall & Prompt NLL:
+      - Agentic Quality & Gates (25 pts): 16 * (12-task quality pass rate) + 4 * mean task speed credit
             + 5 * (15 decode completion gates pass rate)
       - Long-Context Recall & Prompt NLL (20 pts):
             12 * (2-hop needles pass rate) * (0.85 + 0.15 * depths_run / depths_total)
@@ -173,9 +204,14 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
 
     # 1. Agentic Quality & Output Gates (25)
     q = metrics["quality"]
-    q_rate = (q["passed"] / q["total"]) if q["total"] else 0.0
+    task_refs = task_refs or {}
+    p_checks = 16.0 * q["passed"] / len(QUALITY_TASKS)
+    p_speed = 4.0 * sum(
+        task_speed_fraction(t, task_refs.get(t["task"], (None, 0))[0])
+        for t in q.get("tasks", [])
+    ) / len(QUALITY_TASKS)
     g_rate = (metrics["gates_passed"] / metrics["gates_total"]) if metrics["gates_total"] else 0.0
-    p_quality = 20.0 * q_rate + 5.0 * g_rate
+    p_quality = p_checks + p_speed + 5.0 * g_rate
 
     # 2. Long-Context Recall & Prompt NLL (20)
     needles = metrics.get("needles")
@@ -302,6 +338,9 @@ def compute_composite(metrics, fidelity_anchor=None, family_anchor=None):
             "concurrency": round(p_conc, 1),
         },
         "subscores": {
+            "task_checks": round(p_checks, 4),
+            "task_speed": round(p_speed, 4),
+            "decode_gates": round(5.0 * g_rate, 4),
             "needles": round(p_needles, 1),
             "fidelity_short": round(p_fid_short, 1),
             "fidelity_32k": round(p_fid_long, 1),
@@ -494,19 +533,24 @@ def load_and_validate_run(run_dir: Path):
     q_total = 0
     q_wall_total = 0.0
     for task_name, row in quality_lane.items():
+        if task_name not in QUALITY_TASKS:
+            errors.append(f"{run_dir.name}: unknown quality task {task_name}")
+            continue
         q_total += 1
-        raw_passed = bool(row.get("passed"))
+        raw_passed = row.get("passed") is True
         if raw_passed:
             q_passed += 1
         eff_passed = (task_name in reviewed) if reviewed is not None else raw_passed
         wall = row.get("wall_s")
-        if isinstance(wall, (int, float)):
+        if type(wall) in (int, float) and 0 <= wall < math.inf:
             q_wall_total += wall
+        else:
+            wall = None
         quality_tasks.append({
             "task": task_name,
             "passed": eff_passed,
             "raw_passed": raw_passed,
-            "finished": bool(row.get("finished")),
+            "finished": row.get("finished") is True,
             "wall_s": _round(wall, 2),
             "tokens": row.get("tokens"),
             "failure": row.get("failure"),
@@ -701,7 +745,7 @@ def build(check_only=False):
         print(f"VALIDATION ERROR: {exc}", file=sys.stderr)
         return 1
 
-    def _score_runs(active_only_anchors=False):
+    def _score_runs(references, active_only_anchors=False):
         by_family = {}
         for r in runs:
             if active_only_anchors and not r.get("is_current_best", True):
@@ -720,11 +764,15 @@ def build(check_only=False):
                     fid["short_delta_nll"] = _round(fid["short_nll"] - anc["short_nll"], 4)
                 if fid.get("long_32k_nll") is not None and anc.get("long_32k_nll") is not None:
                     fid["long_32k_delta_nll"] = _round(fid["long_32k_nll"] - anc["long_32k_nll"], 4)
-            r["composite"] = compute_composite(r["metrics"], fidelity_anchor=anc, family_anchor=fam_anc)
+            refs = references.get((r["model_family"], r["tp_tier"]), {})
+            r["composite"] = compute_composite(r["metrics"], anc, fam_anc, refs)
+            if active_only_anchors:
+                for task in r["metrics"]["quality"]["tasks"]:
+                    seconds, count = refs.get(task["task"], (None, 0))
+                    task["median_s"] = seconds
+                    task["reference_count"] = count
+                    task["speed_fraction"] = round(task_speed_fraction(task, seconds), 6)
         return fam_anchors
-
-    # Pass 1: score all runs to determine the current best measurement per (model_family, tp_tier, package)
-    _score_runs(active_only_anchors=False)
 
     by_package = {}
     for r in runs:
@@ -735,26 +783,23 @@ def build(check_only=False):
         comp = run["composite"]
         return comp.get("total_exact", comp["total"])
 
-    for pkg_runs in by_package.values():
-        pkg_runs.sort(key=lambda r: (-_exact_total(r), r["date"], r["id"]))
-        # Tie-break equal exact SparkIndex by newest date descending
-        best_score = _exact_total(pkg_runs[0])
-        tied = [r for r in pkg_runs if _exact_total(r) == best_score]
-        tied.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
-        winner = tied[0]
-        hist_count = len(pkg_runs) - 1
-        for r in pkg_runs:
-            r["history_count"] = hist_count
-            if r["id"] == winner["id"]:
-                r["is_current_best"] = True
-                r["superseded_by"] = None
-            else:
-                r["is_current_best"] = False
-                r["superseded_by"] = winner["id"]
+    def _select_packages():
+        for pkg_runs in by_package.values():
+            winner = max(pkg_runs, key=lambda r: (_exact_total(r), r["date"], r["id"]))
+            for r in pkg_runs:
+                r["history_count"] = len(pkg_runs) - 1
+                r["is_current_best"] = r is winner
+                r["superseded_by"] = None if r is winner else winner["id"]
 
-    # Pass 2: compute live family anchors strictly from current-best runs so archived versions
-    # never distort the active leaderboard ceiling, while still scoring history on the same scale.
-    family_anchors = _score_runs(active_only_anchors=True)
+    # Seed the cohort without comparing times. A package with many archived
+    # versions must not get extra votes in the first set of task medians.
+    _score_runs({})
+    _select_packages()
+    _score_runs(task_references(runs))
+    _select_packages()
+
+    # Publish current and historical runs on the same active-only scale.
+    family_anchors = _score_runs(task_references(runs), active_only_anchors=True)
 
     for run in runs:
         run["badges"] = policy.run_badges(run, run.pop("_prefill_gaps"))
@@ -786,7 +831,7 @@ def build(check_only=False):
         "schema_version": 8,
         "badge_thresholds": {"yellow_above": policy.NLL_TOLERANCE, "red_above": policy.NLL_RED},
         "reference_lines": reference_lines,
-        "scoring_version": "2.2",
+        "scoring_version": "2.3",
         "protocol_version": json.loads((ROOT / "protocol.json").read_text())["version"],
         "scoring_weights": SCORING_WEIGHTS,
         "fidelity_anchors": fidelity_anchors,
