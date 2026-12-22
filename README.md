@@ -68,22 +68,22 @@ Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling**. New house r
 
 The interactive leaderboard at [enntity.github.io/sparkmodelbench](https://enntity.github.io/sparkmodelbench/) is built from unedited `result.json` bundles under `leaderboard/runs/`. To submit a run, add `leaderboard/runs/<slug>/` with [precision metadata](#submitting-and-reviewing-precision) in `entry.json` and `result.json` (plus optional `concurrency.json`), run `python3 leaderboard/build.py --check`, and open a pull request.
 
-Gold, silver and bronze mark SparkIndex places 1, 2 and 3 within each model family and hardware tier. Each package competes with its best run. Equal scores share a place, so a tie for second gives both runs silver and the next run ranks fourth. Sorting, filtering and showing historical runs leave these ranks unchanged. Select a medal for the score breakdown and run receipt.
+SparkIndex places are set within each model family and hardware tier. Each package competes with its best run. Equal scores share a place, so a tie for second gives both runs second place and the next run ranks fourth. The page opens on this ranking. Choosing a use, such as writing code, ranks the same engines by that one measurement instead and says where the pick places overall. Links keep working by model, tier and run: `?model=Qwen3.8-Flash-Next`, `?tier=tp2`, `?run=<slug>`. A run link also opens archived runs.
 
 ## Serving precision
 
-Select a badge for its meaning and the evidence behind that run. Badges can appear together and add no points. The same rules apply to every publisher, including Enntity, for both current and historical runs.
+Badges appear as words beside each engine, and the top pick spells out its warnings. Both levels of Lossy show the same word, and the top pick gives the measured increase. Follow an engine's receipts for the evidence. Badges can appear together and add no points. The same rules apply to every publisher, including Enntity, for both current and historical runs.
 
 | Badge | What it tells you |
 |---|---|
 | 🟢 **Native** | The engine preserves the precision of the model file supplied by its provider. That file may already be quantized. Green says nothing about the quality of the quantization or the answers. |
 | 🟡 **Lossy** | The largest increase in prompt NLL is **above +0.015 and at most +0.050** nats per token. |
 | 🔴 **Lossy** | The largest increase is **above +0.050** nats per token. |
-| ![Dashed question mark](site/assets/incomplete.svg) **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. Select the question mark for the missing evidence and receipts. |
+| ![Dashed question mark](site/assets/incomplete.svg) **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. The run's receipts show what is missing. |
 
 **Native** uses the specific checkpoint as its baseline. The target is the model that chooses the final words. The KV cache is its working memory of earlier text. Serving a provider’s three-bit or FP4 model unchanged can qualify. A precision-changing overlay, a local conversion, extra approximations in reading, verification or generation, or a reduced target cache such as FP8 rules out Native. Reversible packing and a draft fully checked by the unchanged target preserve eligibility. Missing evidence earns no Native badge.
 
-**Lossy** means the server predicted a fixed text less well than the [historical reference](leaderboard/nll_references.json) by more than the scoring tolerance. Compare the short and 32K results to their own references. Use the largest available signed difference, with the published four-decimal inputs. At +0.015 there is no warning. At +0.050 the warning is yellow. A lower NLL never triggers a warning or cancels an increase on the other test. An incomplete run can still show a warning for a measured result. A model served exactly as shipped can earn both Native and Lossy. The test cannot isolate the cause, guarantee answer quality or verify every generation shortcut. Some references include the run itself. The NLL details disclose this.
+**Lossy** means the server predicted a fixed text less well than the [historical reference](leaderboard/nll_references.json) by more than the scoring tolerance. Compare the short and 32K results to their own references. Use the largest available signed difference, with the published four-decimal inputs. At +0.015 there is no warning. At +0.050 the warning is yellow. A lower NLL never triggers a warning or cancels an increase on the other test. An incomplete run can still show a warning for a measured result. A model served exactly as shipped can earn both Native and Lossy. The test cannot isolate the cause, guarantee answer quality or verify every generation shortcut. Some references include the run itself. The reference list records where each value came from.
 
 **Incomplete** covers missing, capped, skipped or unsupported NLL measurements, missing comparisons and invalid token probabilities. For prefill, check 8K, 32K, 64K, 128K and 256K wherever the input plus eight output tokens fits the recorded context limit. Require cold and immediate replay timings, three pairs per depth and explicit zero reused input tokens for every cold read. A context-limit exclusion is automatic. A server error, an unsupported endpoint or absent cache counters leave a gap. A slow replay with valid evidence counts as measured. The 256K coverage check does not change the scored 8K–128K range.
 
@@ -91,13 +91,13 @@ The [Qwen3.8-Flash-Next runs](https://enntity.github.io/sparkmodelbench/?model=Q
 
 ### Sampling overrides
 
-The harness requests temperature 0 for decode and two-hop retrieval. If the server overrides zero with a fixed positive temperature, set `fixed_temperature` in `entry.json` to the effective numeric value and document the behavior in the notes. Preserve the original request and results. The run stays in the main ranking with the usual scoring rules. Its **Temp** badge shows the effective value. The **Sampling** options in **All badges** let readers include or exclude disclosed overrides. “No override reported” does not verify that the server honored zero.
+The harness requests temperature 0 for decode and two-hop retrieval. If the server overrides zero with a fixed positive temperature, set `fixed_temperature` in `entry.json` to the effective numeric value and document the behavior in the notes. Preserve the original request and results. The run stays in the main ranking with the usual scoring rules. Its **Temp** badge shows the effective value. A missing badge does not verify that the server honored zero.
 
 ### GPU clock metadata
 
 For a capped run, set `"gpu_clock_capped": true` and `"gpu_clock_limit_mhz": 2200` in the appliance metadata, replacing 2200 with the configured ceiling in MHz. Report the configured limit even if the sampled clock peaked lower. A positive integer limit alone also identifies a capped run. For stock boost without a user cap, set `"gpu_clock_capped": false` and omit the limit. Omit both fields when the policy is unknown.
 
-You can supply these fields in `entry.json` for an existing receipt. They must agree with any values in the original appliance. Keep engine names and hardware groups free of clock settings. Search for `capped`, `uncapped` or a frequency such as `2200`. Clock metadata has no effect on scores, ranking or package history.
+You can supply these fields in `entry.json` for an existing receipt. They must agree with any values in the original appliance. Keep engine names and hardware groups free of clock settings. The page shows the policy beside the engine's precision. Clock metadata has no effect on scores, ranking or package history.
 
 ### Submitting and reviewing precision
 
@@ -129,7 +129,7 @@ For each task we take the median of successful finishers within the same model f
 
 The builder first selects one run per package with full speed credit for each timed pass. It uses those task medians to select the best runs again, then recalculates the published medians and serving references from the selected runs. Archived runs use the same references without contributing to them. If no current run finished a task successfully, a timed pass in history gets full speed credit.
 
-**Other scoring rules.** Prefix replay scales continuously on a log scale from `0/6` at `1.0×` speedup up to full `6/6` at `min(30×, cold_ttft / 0.25s)` so fast cold-prefill engines do not hit a cliff just above `0.25s`, and equal one-decimal display scores break table/chart ordering ties by unrounded `total_exact` rather than run ID (while still sharing their medal place). Serving precision never selects a scoring reference, determines C4 behavior or adds a penalty. If the runner reports a C4 transport error, the original receipt retains the failure. The failed requests earn no C4 points and cannot set the speed reference.
+**Other scoring rules.** Prefix replay scales continuously on a log scale from `0/6` at `1.0×` speedup up to full `6/6` at `min(30×, cold_ttft / 0.25s)` so fast cold-prefill engines do not hit a cliff just above `0.25s`, and equal one-decimal display scores break table/chart ordering ties by unrounded `total_exact` rather than run ID (while still sharing their place). Serving precision never selects a scoring reference, determines C4 behavior or adds a penalty. If the runner reports a C4 transport error, the original receipt retains the failure. The failed requests earn no C4 points and cannot set the speed reference.
 
 - **Task outcomes and gates, 25 points.** RigMark Quality contributes up to 16 points for work checks and 4 for speed across 12 tasks. Decode completion gates count for 5.
 - **Retrieval, 12 points.** The seeded two-hop queries test exact answers. Multiply the pass fraction by 12 and by the depth-coverage factor `0.85 + 0.15 × fraction of depths run`.
