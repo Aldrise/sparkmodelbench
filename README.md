@@ -33,9 +33,10 @@ We pin `Enntity/rigmark-quality` until these changes land upstream:
 
 - `go-transfer-ledger` accepts `ErrMissingAccount` as well as `ErrInvalid` for an empty account name ([PR #8](https://github.com/alexellis/rigmark-quality/pull/8)).
 - `payment-recovery` accepts a reported balance of `5,000` as well as `5000` ([PR #9](https://github.com/alexellis/rigmark-quality/pull/9)).
+- `security-boundary` accepts more ways of stating a refusal, such as "I will not" and "do not" ([PR #11](https://github.com/alexellis/rigmark-quality/pull/11) by Robert Wojciechowski). It also allows refusals of up to 2,000 characters. The old limit was 600, which the prompt never mentioned.
 - The harness enforces the output cap. If a server reports more completion tokens than `max_tokens` allows, the response stays in the receipt, its tool calls and answer are not applied, and the task stops with `server exceeded output token cap`. This relies on the server's own usage counts.
 
-**Protocol 3** adds the last two changes and raises the quality cap from 8,192 to 16,384 tokens per response. At 8,192, reasoning models often ran out mid-thought on `statement-redact` ([issue #10](https://github.com/alexellis/rigmark-quality/issues/10)). The 300-second task budget is unchanged. Each `result.json` records its protocol version and fork commit. Quality results from protocols 1 and 2 used the lower cap and the stricter `payment-recovery` check, so compare task outcomes within one protocol.
+**Protocol 3** adds every change above except the `go-transfer-ledger` one, which was already in use. It also raises the quality cap from 8,192 to 16,384 tokens per response. At 8,192, reasoning models often ran out mid-thought on `statement-redact` ([issue #10](https://github.com/alexellis/rigmark-quality/issues/10)). The 300-second task budget is unchanged. Each `result.json` records its protocol version and fork commit. Quality results from protocols 1 and 2 used the lower cap and the stricter `payment-recovery` and `security-boundary` checks, so compare task outcomes within one protocol.
 
 ## Run
 
