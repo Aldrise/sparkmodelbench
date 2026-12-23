@@ -69,6 +69,12 @@ function servedWeights(run) {
   return { unchanged: false, label: "Weights not verified", says: "It isn’t verified as serving the weights unchanged." };
 }
 
+// The measured round behind the published median, if it recorded when all four requests began writing.
+function fourRound(c4) {
+  const round = c4?.rounds.find((r) => r.round !== "warmup" && r.wall_s === c4.median_wall_s);
+  return round?.ttfts_s.length === 4 && round.ttfts_s.every(has) ? round : null;
+}
+
 function toEngine(run) {
   const { decode, prefill, concurrency, c4, quality, needles, fidelity } = run.metrics;
   const s = run.composite.subscores;
@@ -84,10 +90,10 @@ function toEngine(run) {
     // Task speed is left out: this ranks being right, not being quick.
     correct: s.task_checks + s.decode_gates + s.needles + s.fidelity_short + s.fidelity_32k,
     code: decode?.code?.tokens_s, prose: decode?.prose?.tokens_s,
-    wait8: prefill?.["8192"]?.cold_ttft_s, wait32: prefill?.["32768"]?.cold_ttft_s,
+    wait32: prefill?.["32768"]?.cold_ttft_s,
     read: prefill?.["32768"]?.cold_tokens_s, again: prefill?.["32768"]?.replay_ttft_s,
     eight: concurrency?.["8"]?.aggregate_tokens_s, stream: concurrency?.["8"]?.stream_tokens_s, streamWait: concurrency?.["8"]?.stream_ttft_s,
-    four: c4?.median_wall_s, tasks: quality?.passed, lookups: needles?.passed,
+    four: c4?.median_wall_s, fourRound: fourRound(c4), tasks: quality?.passed, lookups: needles?.passed,
     nll: deltas.length ? Math.max(...deltas) : null,
     weights: servedWeights(run), badges: run.badges, temperature: run.fixed_temperature,
   };
@@ -148,8 +154,9 @@ export function readLink(search, board) {
   // Older pages called this precision=native or precision=lossless.
   const unchanged = ["unchanged", "native", "lossless"].includes(get("weights", "precision", "fidelity").toLowerCase());
 
+  const left = board.byId.has(get("left")) ? get("left") : null;
   const id = get("run").toLowerCase(), exact = id && [...board.byId.values()].find((e) => e.id.toLowerCase() === id);
-  if (exact) return { model: exact.model, tier: exact.tier, use, unchanged, run: exact.id };
+  if (exact) return { model: exact.model, tier: exact.tier, use, unchanged, run: exact.id, left };
 
   const query = get("q", "search"), named = get("model", "family");
   let found = findModel(board, named || query);
@@ -158,44 +165,62 @@ export function readLink(search, board) {
     const hits = [...board.byId.values()].filter((e) => !e.archived && slug(e.full).includes(slug(query)) && slug(query)
       && (!found.model || e.model === found.model) && (!tier || e.tier === tier));
     const hit = best(hits);
-    if (hit) return { model: hit.model, tier: hit.tier, use, unchanged, run: hit.id };
+    if (hit) return { model: hit.model, tier: hit.tier, use, unchanged, run: hit.id, left };
   }
   const group = nearest(board, found.model, tier);
-  return { model: group.model, tier: group.tier, use, unchanged, run: found.run && group.tier === found.tier ? found.run : null };
+  return { model: group.model, tier: group.tier, use, unchanged, run: found.run && group.tier === found.tier ? found.run : null, left };
 }
 
-export function writeLink({ model, tier, use, unchanged, run }) {
+export function writeLink({ model, tier, use, unchanged, run, left }) {
   const params = new URLSearchParams({ model, tier: "tp" + tier });
   if (use !== "everything") params.set("for", use);
   if (unchanged) params.set("weights", "unchanged");
   if (run) params.set("run", run);
+  if (left) params.set("left", left);
   return "?" + params;
 }
 
-/* The race: a replay built from each engine's measured waits and speeds. */
+/* The races: replays built from measured waits, speeds and finish times. */
 
-function race(use, top, rival) {
-  const each = rival ? "Each" : "It", both = rival ? [top, rival] : [top];
-  if (use === "users") return { tokens: 256, wait: "streamWait", rate: "stream", note: "One of eight requests sent together, writing 256 tokens of code." };
-  const setup = { tokens: use === "documents" ? 100 : 400, wait: null, rate: "code" };
-  if (use === "code") return { ...setup, note: `${each} writes 400 tokens of code.` };
-  const [wait, prompt] = use === "documents" ? ["wait32", "32K"] : ["wait8", "8K"];
-  const missing = both.find((e) => !has(e[wait]));
-  if (missing) return { ...setup, note: `${each} writes ${setup.tokens} tokens of code. Prompt reading is left out because it was not measured for ${missing.name}.` };
-  return { ...setup, wait, prompt, note: `${each} reads ${prompt === "8K" ? "an" : "a"} ${prompt}-token prompt, then writes ${setup.tokens} tokens of code.` };
+const LONGEST = 15; // seconds on screen before a race plays faster
+
+function firstRace(use, left, rival) {
+  const each = rival ? "Each" : "It", name = "One request";
+  const single = (wait, rate, tokens) => (e) => (e[rate] ? { total: (e[wait] || 0) + tokens / e[rate], streams: [{ arrive: 0, first: e[wait] || 0, rate: e[rate] }] } : null);
+  if (use === "users") return { name: "Eight short requests", tokens: 256, run: single("streamWait", "stream", 256), note: "One of eight requests sent together, writing 256 tokens of code." };
+  const tokens = use === "documents" ? 100 : 400, writes = `writes ${tokens} tokens of code.`;
+  if (use === "code") return { name, tokens, run: single(null, "code", tokens), note: `${each} ${writes}` };
+  const missing = [left, rival].find((e) => e && !has(e.wait32));
+  if (missing) return { name, tokens, run: single(null, "code", tokens), note: `${each} ${writes} Prompt reading is left out because it was not measured for ${missing.name}.` };
+  return { name, tokens, prompt: "32K", run: single("wait32", "code", tokens), note: `${each} reads a 32K-token prompt, then ${writes} Reading and writing speeds come from separate tests.` };
 }
 
-export function replay(r, engine) {
-  const rate = engine[r.rate], wait = (r.wait && engine[r.wait]) || 0;
-  return rate ? { rate, wait, total: wait + r.tokens / rate } : null;
-}
+// Receipts give each request's first token and when the last request finished. One even pace joins them.
+const FOUR = {
+  name: "Four at once", tokens: 400, prompt: "16K",
+  note: "Four prompts of about 16K tokens arrive a second apart, each writing up to 400 tokens. Starts and finishes are measured, the pace between is averaged.",
+  run({ fourRound: round }) {
+    if (!round) return null;
+    const starts = round.ttfts_s.map((wait, i) => i + wait), rate = 400 / (round.wall_s - Math.max(...starts));
+    return { total: round.wall_s, streams: starts.map((first, i) => ({ arrive: i, first, rate })) };
+  },
+};
 
-function raceTitle(r, top, rival) {
-  const [x, y] = [top, rival].map((e) => e && replay(r, e)?.total);
+export const written = (race, { first, rate }, t) => Math.min(race.tokens, Math.floor(Math.max(0, t - first) * rate + 1e-6));
+
+function raceTitle([x, y], left, rival) {
   if (!x || !y) return "Watch it run";
-  const gap = Number(clock(y, y)) - Number(clock(x, x));
+  const gap = Number(clock(y.total, y.total)) - Number(clock(x.total, x.total));
   if (Math.abs(gap) < 0.005) return "A dead heat";
-  return `${(gap > 0 ? top : rival).name} finishes ${clock(Math.abs(gap), Math.max(x, y))} s sooner`;
+  return `${(gap > 0 ? left : rival).name} finishes ${clock(Math.abs(gap), Math.max(x.total, y.total))} s sooner`;
+}
+
+function races(use, left, rival) {
+  return [firstRace(use, left, rival), FOUR].map(({ run, note, ...race }) => {
+    const runs = [left, rival].filter(Boolean).map(run);
+    const speed = Math.max(1, Math.ceil(Math.max(0, ...runs.map((r) => r?.total || 0)) / LONGEST));
+    return { ...race, runs, speed, title: raceTitle(runs, left, rival), note: `${note} ${speed === 1 ? "Replayed in real time." : `Replayed at ${speed}× speed.`}` };
+  });
 }
 
 /* The answer. */
@@ -238,7 +263,7 @@ function costOf(use, top, alt) {
 }
 
 function weightsFor(state, everyone, top, unchanged) {
-  const says = top.weights.says, change = (next) => ({ ...state, run: null, ...next });
+  const says = top.weights.says, change = (next) => ({ ...state, run: null, left: null, ...next });
   if (unchanged) {
     const overall = everyone[0];
     return { says, offer: overall === top ? "It’s the top pick either way." : `Only unchanged engines are ranked here. With altered engines included, ${overall.name} comes first.`, action: "Include altered engines", next: change({ unchanged: false }) };
@@ -265,23 +290,25 @@ const badgeWords = (e) => [
 ].filter(Boolean).join(", ");
 
 export function view(board, state) {
-  const { model, tier, use, run } = state, { value, show, max, head, label } = USES[use];
+  const { model, tier, use } = state, { value, show, max, head, label } = USES[use];
   const everyone = ranked(nearest(board, model, tier).engines, use), exact = everyone.filter((e) => e.weights.unchanged);
   const unchanged = state.unchanged && exact.length > 0, list = unchanged ? exact : everyone, top = list[0];
-  const chosen = board.byId.get(run);
-  const rival = (chosen && chosen !== top && chosen.model === top.model && chosen.tier === top.tier && chosen) || list[1] || null;
-  const setup = race(use, top, rival);
+  const chosen = (id) => { const e = board.byId.get(id); return e?.model === top.model && e.tier === top.tier ? e : null; };
+  const left = chosen(state.left) || top, other = (e) => e && e !== left;
+  const rival = [chosen(state.run), ...list, ...everyone].find(other) || null;
   const shown = list.map((e) => (has(value(e)) ? show(value(e)) : null));
   const numbers = shown.map((s) => (s === null ? null : Number(s.replace(/,/g, ""))));
   const most = max || Math.max(...numbers);
   return {
-    top, rival, reason: reasonFor(use, list, tier, unchanged), weights: weightsFor(state, everyone, top, unchanged), cautions: cautionsFor(top),
-    race: { ...setup, title: raceTitle(setup, top, rival) },
+    top, left, rival, reason: reasonFor(use, list, tier, unchanged), weights: weightsFor(state, everyone, top, unchanged), cautions: cautionsFor(top),
+    races: races(use, left, rival),
     facts: FACTS.map((f) => {
-      const [a, b] = [top, rival].map((e) => (e ? f.value(e) : null));
+      const [a, b] = [left, rival].map((e) => (e ? f.value(e) : null));
       const [top_, rival_] = [a, b].map((v) => (has(v) ? f.show(v) : "Not measured"));
       const gap = has(a) && has(b) && top_ !== rival_ ? (a - b) * f.better : 0;
-      return { label: f.label, hint: f.hint, words: f.words, top: top_, rival: rival ? rival_ : "", winner: gap > 0 ? "top" : gap < 0 ? "rival" : "" };
+      const share = (mine, theirs) => (gap && mine >= 0 && theirs >= 0 ? Math.min(1, f.better > 0 ? mine / theirs : theirs / mine) : 1);
+      const shares = f.better && has(a) && (has(b) || !rival) ? { top: share(a, b), rival: rival ? share(b, a) : 0 } : null;
+      return { label: f.label, hint: f.hint, words: f.words, top: top_, rival: rival ? rival_ : "", shares, winner: gap > 0 ? "top" : gap < 0 ? "rival" : "" };
     }),
     title: list.length === 1 ? `The one ${unchanged ? "unchanged engine" : "engine tested"}` : `${unchanged ? `${list.length} unchanged` : `All ${list.length}`} engines, ranked for ${label}`, head,
     rows: list.map((engine, i) => ({
@@ -293,13 +320,21 @@ export function view(board, state) {
 }
 
 export function menu(kind, board, state) {
-  const option = (label, note, current, units, next) => ({ label, note, current, units, state: { ...state, run: null, ...next } });
+  const option = (label, note, current, units, next) => ({ label, note, current, units, state: { ...state, run: null, left: null, ...next } });
   const tested = (g) => `${count(g.engines.length, "engine")} tested`;
   if (kind === "use") return Object.entries(USES).map(([use, u]) => option(u.label[0].toUpperCase() + u.label.slice(1), u.note, use === state.use, 0, { use }));
   if (kind === "sparks") return [...new Set(board.groups.map((g) => g.tier))].sort().map((tier) => {
     const g = board.groups.find((x) => x.model === state.model && x.tier === tier) || nearest(board, null, tier);
     return option(sparks(tier), g.model === state.model ? `${tested(g)} with ${g.model}` : `${state.model} isn’t tested here. Shows ${g.model}`, tier === state.tier, tier, { tier, model: g.model });
   });
+  if (kind === "left" || kind === "rival") {
+    const { top, left, rival } = view(board, state), { value, show } = USES[state.use], mine = kind === "left" ? left : rival, theirs = kind === "left" ? rival : left;
+    const entries = ranked(nearest(board, state.model, state.tier).engines, state.use);
+    return [...(entries.includes(mine) ? [] : [mine]), ...entries].map((e) => {
+      const pair = [e, e === theirs ? mine : theirs], [l, r] = kind === "left" ? pair : pair.reverse();
+      return option(e.name, `${has(value(e)) ? show(value(e)) : "Not measured"} · ${e.weights.label}`, e === mine, 0, { left: l === top ? null : l.id, run: r?.id ?? null });
+    });
+  }
   const groups = [...new Set(board.groups.map((g) => g.model))].map((model) => nearest(board, model, state.tier));
   const here = (g) => g.tier === state.tier;
   return groups.sort((a, b) => here(b) - here(a) || b.engines.length - a.engines.length)
