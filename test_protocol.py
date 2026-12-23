@@ -789,19 +789,21 @@ class PrecisionPolicyTest(unittest.TestCase):
         from leaderboard import build as lb, regrade
         paths = [p.parent for p in lb.RUNS_DIR.glob('*/quality_review.json')
                  if json.loads(p.read_text())['reason'] == 'protocol_4_regrade']
-        self.assertEqual(len(paths), 6)
-        for p in paths:
+        versions = []
+        for p in sorted(paths):
             r, errors = lb.load_and_validate_run(p)
             self.assertEqual(errors, [])
             q = r['metrics']['quality']
-            self.assertEqual((q['raw_passed'], q['passed'], q['total']), (11, 12, 12))
-            self.assertEqual([x['task'] for x in q['tasks'] if not x['raw_passed']],
-                             ['statement-redact'])
+            versions.append(json.loads((p/'result.json').read_text())['protocol']['version'])
+            self.assertEqual(q['total'], 12)
+            self.assertGreater(q['passed'], q['raw_passed'], p.name)
+            self.assertEqual([x['task'] for x in q['tasks'] if x['raw_passed'] and not x['passed']], [])
             review = json.loads((p/'quality_review.json').read_text())
             for receipt in regrade.receipts(p):
                 task = json.loads(receipt.read_text())['task']
                 if task not in regrade.DOCKER_TASKS:
                     self.assertEqual(regrade.regrade(receipt), review['tasks'][task])
+        self.assertEqual((versions.count(2), versions.count(3)), (23, 6))
 
         result = json.loads((p/'result.json').read_text())
         def check(change={}, result=result, note='disclosed', receipts=p/'quality'):

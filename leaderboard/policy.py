@@ -18,7 +18,8 @@ SKIP = PLAN["fidelity"]["skip_tokens"]
 NLL_TOLERANCE = 0.015
 NLL_RED = 0.050
 FULL_KV = {"bf16", "fp16", "exact"}
-# Protocol 4 changed only the grading, so protocol 3 receipts can be regraded.
+# Tasks, files and tools are the same in all three, so older receipts can be regraded.
+PROTOCOL_2_GRADER = "452be9d2a9bb19c1085b8048991f6263df9f1b5f"
 PROTOCOL_3_GRADER = "0b54ec63d2a72ba1a1f7e9e921632513ec35ac87"
 PROTOCOL_4_GRADER = "818ce2781b8e2dd060f77154655abf9dcea4441f"
 REDUCED_KV = {"bf12", "fp8", "int8", "int4", "nvfp4", "other-reduced"}
@@ -146,10 +147,11 @@ def reviewed_quality(review, result, note, receipts=None):
         raise ValueError("empty quality review")
     lane = result["lanes"]["quality"]
     pin = result.get("upstreams", {}).get("rigmark-quality")
-    regrade = (review.get("reason") == "protocol_4_regrade" and pin == PROTOCOL_3_GRADER
+    regrade = (review.get("reason") == "protocol_4_regrade"
+               and pin in (PROTOCOL_2_GRADER, PROTOCOL_3_GRADER)
                and review.get("grader") == PROTOCOL_4_GRADER)
     alias = (review.get("reason") == "literal_alias"
-             and pin == "452be9d2a9bb19c1085b8048991f6263df9f1b5f"
+             and pin == PROTOCOL_2_GRADER
              and result.get("model") == "glm-5.3-flash"
              and review.get("observed_model") == result["model"]
              and review.get("requested_model") == result["model"])
