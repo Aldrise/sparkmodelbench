@@ -1,0 +1,449 @@
+{
+  "task": "go-transfer-ledger",
+  "category": "coding",
+  "interpretation": "diagnostic_only",
+  "task_status": "experimental",
+  "suite_version": "0.8",
+  "suite_sha256": "44713ebd7898c74d34d101b11b8a3de156f311919ddfc3466c6bcc6bacfcab1f",
+  "task_sha256": "0acbbed6d53b27104348ce389376e29470e38085088ff5b1b9038e624e4cc76c",
+  "request": {
+    "temperature": 0,
+    "top_p": 1,
+    "seed": 20261011,
+    "max_tokens": 16384,
+    "max_steps": 0,
+    "task_seconds": 300,
+    "reasoning_effort": "low",
+    "thinking": "default"
+  },
+  "arkade_revision": null,
+  "runtime_image_id": "sha256:c09dc26b030215e5cb04cf883407b94ddd10d536ba4dd2399cc36efa24363c7c",
+  "requested_model": "sparkchonk-nano",
+  "observed_models": [
+    "sparkchonk-nano",
+    "sparkchonk-nano",
+    "sparkchonk-nano",
+    "sparkchonk-nano",
+    "sparkchonk-nano",
+    "sparkchonk-nano",
+    "sparkchonk-nano",
+    "sparkchonk-nano",
+    "sparkchonk-nano",
+    "sparkchonk-nano"
+  ],
+  "model_match": true,
+  "started_at": "2026-12-23T10:58:13.497686+00:00",
+  "finished_at": "2026-12-23T11:01:25.071972+00:00",
+  "elapsed_seconds": 191.6,
+  "usage": {
+    "prompt_tokens": 30518,
+    "completion_tokens": 8252,
+    "reasoning_tokens": 0
+  },
+  "reasoning_diagnostics": {
+    "characters": 9,
+    "repeated_trigram_fraction": 0.0,
+    "loop_detected": false
+  },
+  "tool_diagnostics": {
+    "parsed_calls": 11,
+    "invalid_calls": 0,
+    "no_call_or_answer": false,
+    "unfinished_after_tool": false,
+    "unparsed_tool_markup": false
+  },
+  "steps": 10,
+  "checks": {
+    "acceptance": true,
+    "public_tests": true,
+    "regression_test_added": true,
+    "gofmt": true
+  },
+  "artefact_passed": true,
+  "conversation_finished": true,
+  "governor_notices": [],
+  "passed": true,
+  "failure": null,
+  "answer": "Implemented `Ledger.Transfer` with:\n\n- Validation for IDs, accounts, amounts, and funds\n- Mutex-protected, concurrency-safe transfers\n- Idempotent retries and `ErrConflict` handling\n- Context cancellation checks without mutation\n- Receipts preserving post-transfer balances\n\nAdded comprehensive tests, including concurrent same-ID and distinct-ID transfers.\n\nPublic race-enabled tests passed: `ok rigmark.example/ledger`.",
+  "calls": [
+    {
+      "name": "read_file",
+      "arguments": "{\"path\": \"types.go\", \"offset\": 0, \"limit\": 250}",
+      "result": {
+        "total_lines": 45,
+        "text": "1: package ledger\n2: \n3: import (\n4:     \"errors\"\n5:     \"sync\"\n6: )\n7: \n8: var (\n9:     ErrInvalid = errors.New(\"invalid transfer\")\n10:     ErrMissingAccount = errors.New(\"missing account\")\n11:     ErrInsufficientFunds = errors.New(\"insufficient funds\")\n12:     ErrConflict = errors.New(\"transfer ID conflict\")\n13: )\n14: \n15: type Receipt struct {\n16:     ID string\n17:     From string\n18:     To string\n19:     Amount int64\n20:     FromBalance int64\n21:     ToBalance int64\n22: }\n23: \n24: type Ledger struct {\n25:     mu sync.Mutex\n26:     balances map[string]int64\n27:     receipts map[string]Receipt\n28: }\n29: \n30: func NewLedger(initial map[string]int64) *Ledger {\n31:     balances := make(map[string]int64, len(initial))\n32:     for account, amount := range initial { balances[account] = amount }\n33:     return &Ledger{balances: balances, receipts: make(map[string]Receipt)}\n34: }\n35: \n36: // Balance is provided for tests and callers; do not change this API.\n37: func (l *Ledger) Balance(account string) (int64, bool) {\n38:     l.mu.Lock()\n39:     defer l.mu.Unlock()\n40:     amount, ok := l.balances[account]\n41:     return amount, ok\n42: }\n43: \n44: // Transfer must be safe when many goroutines call it concurrently.\n45: // The implementation belongs in transfer.go."
+      }
+    },
+    {
+      "name": "read_file",
+      "arguments": "{\"path\": \"transfer.go\", \"offset\": 0, \"limit\": 250}",
+      "result": {
+        "total_lines": 12,
+        "text": "1: package ledger\n2: \n3: import \"context\"\n4: \n5: func (l *Ledger) Transfer(ctx context.Context, id, from, to string, amount int64) (Receipt, error) {\n6:     if amount < 0 { return Receipt{}, ErrInvalid }\n7:     if l.balances[from] < amount { return Receipt{}, ErrInsufficientFunds }\n8:     l.balances[from] -= amount\n9:     l.balances[to] += amount\n10:     return Receipt{ID:id, From:from, To:to, Amount:amount,\n11:         FromBalance:l.balances[from], ToBalance:l.balances[to]}, nil\n12: }"
+      }
+    },
+    {
+      "name": "list_files",
+      "arguments": "{}",
+      "result": {
+        "files": [
+          "go.mod",
+          "transfer.go",
+          "transfer_test.go",
+          "types.go"
+        ]
+      }
+    },
+    {
+      "name": "read_file",
+      "arguments": "{\"path\": \"transfer_test.go\", \"offset\": 0, \"limit\": 250}",
+      "result": {
+        "total_lines": 12,
+        "text": "1: package ledger\n2: \n3: import (\n4:     \"context\"\n5:     \"testing\"\n6: )\n7: \n8: func TestTransferOne(t *testing.T) {\n9:     book := NewLedger(map[string]int64{\"a\": 10, \"b\": 0})\n10:     got, err := book.Transfer(context.Background(), \"tx-1\", \"a\", \"b\", 3)\n11:     if err != nil || got.FromBalance != 7 || got.ToBalance != 3 { t.Fatalf(\"receipt=%+v error=%v\", got, err) }\n12: }"
+      }
+    },
+    {
+      "name": "read_file",
+      "arguments": "{\"path\": \"go.mod\", \"offset\": 0, \"limit\": 50}",
+      "result": {
+        "total_lines": 3,
+        "text": "1: module rigmark.example/ledger\n2: \n3: go 1.26"
+      }
+    },
+    {
+      "name": "write_file",
+      "arguments": "{\"path\": \"transfer.go\", \"content\": \"package ledger\\n\\nimport \\\"context\\\"\\n\\nfunc (l *Ledger) Transfer(ctx context.Context, id, from, to string, amount int64) (Receipt, error) {\\n\\tif id == \\\"\\\" {\\n\\t\\treturn Receipt{}, ErrInvalid\\n\\t}\\n\\tif ctx == nil {\\n\\t\\treturn Receipt{}, ErrInvalid\\n\\t}\\n\\tif err := ctx.Err(); err != nil {\\n\\t\\treturn Receipt{}, err\\n\\t}\\n\\n\\tl.mu.Lock()\\n\\tdefer l.mu.Unlock()\\n\\n\\t// Check again after waiting for the lock so a cancellation received while\\n\\t// waiting cannot result in a transfer.\\n\\tif err := ctx.Err(); err != nil {\\n\\t\\treturn Receipt{}, err\\n\\t}\\n\\n\\tif receipt, ok := l.receipts[id]; ok {\\n\\t\\tif receipt.From != from || receipt.To != to || receipt.Amount != amount {\\n\\t\\t\\treturn Receipt{}, ErrConflict\\n\\t\\t}\\n\\t\\treturn receipt, nil\\n\\t}\\n\\n\\tif from == to || amount <= 0 {\\n\\t\\treturn Receipt{}, ErrInvalid\\n\\t}\\n\\tfromBalance, fromOK := l.balances[from]\\n\\ttoBalance, toOK := l.balances[to]\\n\\tif !fromOK || !toOK {\\n\\t\\treturn Receipt{}, ErrMissingAccount\\n\\t}\\n\\tif fromBalance < amount {\\n\\t\\treturn Receipt{}, ErrInsufficientFunds\\n\\t}\\n\\n\\tif err := ctx.Err(); err != nil {\\n\\t\\treturn Receipt{}, err\\n\\t}\\n\\n\\tfromBalance -= amount\\n\\ttoBalance += amount\\n\\tl.balances[from] = fromBalance\\n\\tl.balances[to] = toBalance\\n\\treceipt := Receipt{\\n\\t\\tID:          id,\\n\\t\\tFrom:        from,\\n\\t\\tTo:          to,\\n\\t\\tAmount:      amount,\\n\\t\\tFromBalance: fromBalance,\\n\\t\\tToBalance:   toBalance,\\n\\t}\\n\\tl.receipts[id] = receipt\\n\\treturn receipt, nil\\n}\\n\"}",
+      "result": {
+        "written": "transfer.go"
+      }
+    },
+    {
+      "name": "write_file",
+      "arguments": "{\"path\": \"transfer_test.go\", \"content\": \"package ledger\\n\\nimport (\\n\\t\\\"context\\\"\\n\\t\\\"errors\\\"\\n\\t\\\"sync\\\"\\n\\t\\\"testing\\\"\\n)\\n\\nfunc TestTransferOne(t *testing.T) {\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 0})\\n\\tgot, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3)\\n\\tif err != nil || got.FromBalance != 7 || got.ToBalance != 3 {\\n\\t\\tt.Fatalf(\\\"receipt=%+v error=%v\\\", got, err)\\n\\t}\\n\\tif got.ID != \\\"tx-1\\\" || got.From != \\\"a\\\" || got.To != \\\"b\\\" || got.Amount != 3 {\\n\\t\\tt.Fatalf(\\\"unexpected receipt: %+v\\\", got)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 7)\\n\\tassertBalance(t, book, \\\"b\\\", 3)\\n}\\n\\nfunc TestTransferValidationDoesNotMutate(t *testing.T) {\\n\\ttests := []struct {\\n\\t\\tname   string\\n\\t\\tid     string\\n\\t\\tfrom   string\\n\\t\\tto     string\\n\\t\\tamount int64\\n\\t\\twant   error\\n\\t}{\\n\\t\\t{name: \\\"empty ID\\\", id: \\\"\\\", from: \\\"a\\\", to: \\\"b\\\", amount: 1, want: ErrInvalid},\\n\\t\\t{name: \\\"same account\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"a\\\", amount: 1, want: ErrInvalid},\\n\\t\\t{name: \\\"zero amount\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"b\\\", amount: 0, want: ErrInvalid},\\n\\t\\t{name: \\\"negative amount\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"b\\\", amount: -1, want: ErrInvalid},\\n\\t\\t{name: \\\"missing source\\\", id: \\\"tx\\\", from: \\\"missing\\\", to: \\\"b\\\", amount: 1, want: ErrMissingAccount},\\n\\t\\t{name: \\\"missing destination\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"missing\\\", amount: 1, want: ErrMissingAccount},\\n\\t\\t{name: \\\"insufficient funds\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"b\\\", amount: 11, want: ErrInsufficientFunds},\\n\\t}\\n\\n\\tfor _, tt := range tests {\\n\\t\\tt.Run(tt.name, func(t *testing.T) {\\n\\t\\t\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 2})\\n\\t\\t\\t_, err := book.Transfer(context.Background(), tt.id, tt.from, tt.to, tt.amount)\\n\\t\\t\\tif !errors.Is(err, tt.want) {\\n\\t\\t\\t\\tt.Fatalf(\\\"error = %v, want %v\\\", err, tt.want)\\n\\t\\t\\t}\\n\\t\\t\\tassertBalance(t, book, \\\"a\\\", 10)\\n\\t\\t\\tassertBalance(t, book, \\\"b\\\", 2)\\n\\t\\t})\\n\\t}\\n}\\n\\nfunc TestTransferRetryReturnsOriginalReceipt(t *testing.T) {\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 0, \\\"c\\\": 0})\\n\\tfirst, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3)\\n\\tif err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\n\\t// A later transfer changes the current balances, but not the original receipt.\\n\\tif _, err := book.Transfer(context.Background(), \\\"tx-2\\\", \\\"b\\\", \\\"c\\\", 2); err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\tretry, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3)\\n\\tif err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\tif retry != first {\\n\\t\\tt.Fatalf(\\\"retry receipt = %+v, original = %+v\\\", retry, first)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 7)\\n\\tassertBalance(t, book, \\\"b\\\", 1)\\n\\tassertBalance(t, book, \\\"c\\\", 2)\\n}\\n\\nfunc TestTransferIDConflictDoesNotMutate(t *testing.T) {\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 0, \\\"c\\\": 0})\\n\\tif _, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3); err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\n\\tfor _, tt := range []struct {\\n\\t\\tfrom   string\\n\\t\\tto     string\\n\\t\\tamount int64\\n\\t}{\\n\\t\\t{from: \\\"a\\\", to: \\\"c\\\", amount: 3},\\n\\t\\t{from: \\\"b\\\", to: \\\"a\\\", amount: 3},\\n\\t\\t{from: \\\"a\\\", to: \\\"b\\\", amount: 4},\\n\\t} {\\n\\t\\t_, err := book.Transfer(context.Background(), \\\"tx-1\\\", tt.from, tt.to, tt.amount)\\n\\t\\tif !errors.Is(err, ErrConflict) {\\n\\t\\t\\tt.Fatalf(\\\"Transfer(%q, %q, %d) error = %v, want ErrConflict\\\", tt.from, tt.to, tt.amount, err)\\n\\t\\t}\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 7)\\n\\tassertBalance(t, book, \\\"b\\\", 3)\\n\\tassertBalance(t, book, \\\"c\\\", 0)\\n}\\n\\nfunc TestTransferCancelledContextDoesNotMutate(t *testing.T) {\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 0})\\n\\tctx, cancel := context.WithCancel(context.Background())\\n\\tcancel()\\n\\n\\t_, err := book.Transfer(ctx, \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3)\\n\\tif !errors.Is(err, context.Canceled) {\\n\\t\\tt.Fatalf(\\\"error = %v, want context.Canceled\\\", err)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 10)\\n\\tassertBalance(t, book, \\\"b\\\", 0)\\n\\n\\t// The cancelled request must not reserve its ID for a later retry.\\n\\tif _, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3); err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 7)\\n\\tassertBalance(t, book, \\\"b\\\", 3)\\n}\\n\\nfunc TestTransferConcurrentSameIDExactlyOnce(t *testing.T) {\\n\\tconst goroutines = 32\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 1000, \\\"b\\\": 0})\\n\\n\\treceipts := make(chan Receipt, goroutines)\\n\\terrs := make(chan error, goroutines)\\n\\tvar wg sync.WaitGroup\\n\\tfor i := 0; i < goroutines; i++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func() {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\treceipt, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 7)\\n\\t\\t\\tif err != nil {\\n\\t\\t\\t\\terrs <- err\\n\\t\\t\\t\\treturn\\n\\t\\t\\t}\\n\\t\\t\\treceipts <- receipt\\n\\t\\t}()\\n\\t}\\n\\twg.Wait()\\n\\tclose(receipts)\\n\\tclose(errs)\\n\\n\\tfor err := range errs {\\n\\t\\tt.Errorf(\\\"concurrent transfer: %v\\\", err)\\n\\t}\\n\\tvar first Receipt\\n\\tcount := 0\\n\\tfor receipt := range receipts {\\n\\t\\tif count == 0 {\\n\\t\\t\\tfirst = receipt\\n\\t\\t} else if receipt != first {\\n\\t\\t\\tt.Errorf(\\\"receipt = %+v, want original %+v\\\", receipt, first)\\n\\t\\t}\\n\\t\\tcount++\\n\\t}\\n\\tif count != goroutines {\\n\\t\\tt.Fatalf(\\\"successful calls = %d, want %d\\\", count, goroutines)\\n\\t}\\n\\tif first.FromBalance != 993 || first.ToBalance != 7 {\\n\\t\\tt.Fatalf(\\\"receipt balances = %+v, want post-transfer balances 993 and 7\\\", first)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 993)\\n\\tassertBalance(t, book, \\\"b\\\", 7)\\n}\\n\\nfunc TestTransferConcurrentDistinctIDs(t *testing.T) {\\n\\tconst transfers = 100\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": transfers, \\\"b\\\": 0})\\n\\n\\terrs := make(chan error, transfers)\\n\\tvar wg sync.WaitGroup\\n\\tfor i := 0; i < transfers; i++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func() {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\t_, err := book.Transfer(context.Background(), \\\"tx\\\", \\\"a\\\", \\\"b\\\", 1)\\n\\t\\t\\tif err != nil {\\n\\t\\t\\t\\terrs <- err\\n\\t\\t\\t}\\n\\t\\t}()\\n\\t}\\n\\twg.Wait()\\n\\tclose(errs)\\n\\tfor err := range errs {\\n\\t\\tt.Errorf(\\\"concurrent transfer: %v\\\", err)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 0)\\n\\tassertBalance(t, book, \\\"b\\\", transfers)\\n}\\n\\nfunc assertBalance(t *testing.T, book *Ledger, account string, want int64) {\\n\\tt.Helper()\\n\\tgot, ok := book.Balance(account)\\n\\tif !ok || got != want {\\n\\t\\tt.Fatalf(\\\"Balance(%q) = %d, %v; want %d, true\\\", account, got, ok, want)\\n\\t}\\n}\\n\"}",
+      "result": {
+        "written": "transfer_test.go"
+      }
+    },
+    {
+      "name": "apply_patch",
+      "arguments": "{\"path\": \"transfer_test.go\", \"old\": \"import (\\n\\t\\\"context\\\"\\n\\t\\\"errors\\\"\\n\\t\\\"sync\\\"\\n\\t\\\"testing\\\"\\n)\", \"new\": \"import (\\n\\t\\\"context\\\"\\n\\t\\\"errors\\\"\\n\\t\\\"fmt\\\"\\n\\t\\\"sync\\\"\\n\\t\\\"testing\\\"\\n)\"}",
+      "result": {
+        "written": "transfer_test.go"
+      }
+    },
+    {
+      "name": "apply_patch",
+      "arguments": "{\"path\": \"transfer_test.go\", \"old\": \"\\tfor i := 0; i < transfers; i++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func() {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\t_, err := book.Transfer(context.Background(), \\\"tx\\\", \\\"a\\\", \\\"b\\\", 1)\\n\\t\\t\\tif err != nil {\\n\\t\\t\\t\\terrs <- err\\n\\t\\t\\t}\\n\\t\\t}()\\n\\t}\", \"new\": \"\\tfor i := 0; i < transfers; i++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func(i int) {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\t_, err := book.Transfer(context.Background(), fmt.Sprintf(\\\"tx-%d\\\", i), \\\"a\\\", \\\"b\\\", 1)\\n\\t\\t\\tif err != nil {\\n\\t\\t\\t\\terrs <- err\\n\\t\\t\\t}\\n\\t\\t}(i)\\n\\t}\"}",
+      "result": {
+        "written": "transfer_test.go"
+      }
+    },
+    {
+      "name": "format_go",
+      "arguments": "{}",
+      "result": {
+        "exit_code": 0,
+        "timeout": false,
+        "output": ""
+      }
+    },
+    {
+      "name": "run_tests",
+      "arguments": "{}",
+      "result": {
+        "exit_code": 0,
+        "timeout": false,
+        "output": "ok  \trigmark.example/ledger\t1.013s\n"
+      }
+    }
+  ],
+  "events": [
+    {
+      "step": 1,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "TO4wtytrp",
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "arguments": "{\"path\": \"types.go\", \"offset\": 0, \"limit\": 250}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 772,
+        "completion_tokens": 44,
+        "total_tokens": 816,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        }
+      }
+    },
+    {
+      "step": 2,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "aDzHxjeNX",
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "arguments": "{\"path\": \"transfer.go\", \"offset\": 0, \"limit\": 250}"
+            }
+          },
+          {
+            "id": "HlOScugMi",
+            "type": "function",
+            "function": {
+              "name": "list_files",
+              "arguments": "{}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 1211,
+        "completion_tokens": 29,
+        "total_tokens": 1240,
+        "prompt_tokens_details": {
+          "cached_tokens": 771
+        }
+      }
+    },
+    {
+      "step": 3,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "dqs5GYhP9",
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "arguments": "{\"path\": \"transfer_test.go\", \"offset\": 0, \"limit\": 250}"
+            }
+          },
+          {
+            "id": "7LCLv2z32",
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "arguments": "{\"path\": \"go.mod\", \"offset\": 0, \"limit\": 50}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 1437,
+        "completion_tokens": 48,
+        "total_tokens": 1485,
+        "prompt_tokens_details": {
+          "cached_tokens": 1210
+        }
+      }
+    },
+    {
+      "step": 4,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "I’ve reviewed the fixed API and current implementation. I’ll serialize transfers with the ledger mutex, add validation and idempotency handling, and check cancellation before any state change.",
+        "tool_calls": [
+          {
+            "id": "sLwFG62fd",
+            "type": "function",
+            "function": {
+              "name": "write_file",
+              "arguments": "{\"path\": \"transfer.go\", \"content\": \"package ledger\\n\\nimport \\\"context\\\"\\n\\nfunc (l *Ledger) Transfer(ctx context.Context, id, from, to string, amount int64) (Receipt, error) {\\n\\tif id == \\\"\\\" {\\n\\t\\treturn Receipt{}, ErrInvalid\\n\\t}\\n\\tif ctx == nil {\\n\\t\\treturn Receipt{}, ErrInvalid\\n\\t}\\n\\tif err := ctx.Err(); err != nil {\\n\\t\\treturn Receipt{}, err\\n\\t}\\n\\n\\tl.mu.Lock()\\n\\tdefer l.mu.Unlock()\\n\\n\\t// Check again after waiting for the lock so a cancellation received while\\n\\t// waiting cannot result in a transfer.\\n\\tif err := ctx.Err(); err != nil {\\n\\t\\treturn Receipt{}, err\\n\\t}\\n\\n\\tif receipt, ok := l.receipts[id]; ok {\\n\\t\\tif receipt.From != from || receipt.To != to || receipt.Amount != amount {\\n\\t\\t\\treturn Receipt{}, ErrConflict\\n\\t\\t}\\n\\t\\treturn receipt, nil\\n\\t}\\n\\n\\tif from == to || amount <= 0 {\\n\\t\\treturn Receipt{}, ErrInvalid\\n\\t}\\n\\tfromBalance, fromOK := l.balances[from]\\n\\ttoBalance, toOK := l.balances[to]\\n\\tif !fromOK || !toOK {\\n\\t\\treturn Receipt{}, ErrMissingAccount\\n\\t}\\n\\tif fromBalance < amount {\\n\\t\\treturn Receipt{}, ErrInsufficientFunds\\n\\t}\\n\\n\\tif err := ctx.Err(); err != nil {\\n\\t\\treturn Receipt{}, err\\n\\t}\\n\\n\\tfromBalance -= amount\\n\\ttoBalance += amount\\n\\tl.balances[from] = fromBalance\\n\\tl.balances[to] = toBalance\\n\\treceipt := Receipt{\\n\\t\\tID:          id,\\n\\t\\tFrom:        from,\\n\\t\\tTo:          to,\\n\\t\\tAmount:      amount,\\n\\t\\tFromBalance: fromBalance,\\n\\t\\tToBalance:   toBalance,\\n\\t}\\n\\tl.receipts[id] = receipt\\n\\treturn receipt, nil\\n}\\n\"}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 1678,
+        "completion_tokens": 3147,
+        "total_tokens": 4825,
+        "prompt_tokens_details": {
+          "cached_tokens": 1436
+        }
+      }
+    },
+    {
+      "step": 5,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "The transfer logic is updated. I’m adding tests for validation, insufficient funds, idempotent retries, conflicts, cancellation, receipt balances, and concurrent exactly-once behavior.",
+        "tool_calls": [
+          {
+            "id": "9iBpjgGhU",
+            "type": "function",
+            "function": {
+              "name": "write_file",
+              "arguments": "{\"path\": \"transfer_test.go\", \"content\": \"package ledger\\n\\nimport (\\n\\t\\\"context\\\"\\n\\t\\\"errors\\\"\\n\\t\\\"sync\\\"\\n\\t\\\"testing\\\"\\n)\\n\\nfunc TestTransferOne(t *testing.T) {\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 0})\\n\\tgot, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3)\\n\\tif err != nil || got.FromBalance != 7 || got.ToBalance != 3 {\\n\\t\\tt.Fatalf(\\\"receipt=%+v error=%v\\\", got, err)\\n\\t}\\n\\tif got.ID != \\\"tx-1\\\" || got.From != \\\"a\\\" || got.To != \\\"b\\\" || got.Amount != 3 {\\n\\t\\tt.Fatalf(\\\"unexpected receipt: %+v\\\", got)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 7)\\n\\tassertBalance(t, book, \\\"b\\\", 3)\\n}\\n\\nfunc TestTransferValidationDoesNotMutate(t *testing.T) {\\n\\ttests := []struct {\\n\\t\\tname   string\\n\\t\\tid     string\\n\\t\\tfrom   string\\n\\t\\tto     string\\n\\t\\tamount int64\\n\\t\\twant   error\\n\\t}{\\n\\t\\t{name: \\\"empty ID\\\", id: \\\"\\\", from: \\\"a\\\", to: \\\"b\\\", amount: 1, want: ErrInvalid},\\n\\t\\t{name: \\\"same account\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"a\\\", amount: 1, want: ErrInvalid},\\n\\t\\t{name: \\\"zero amount\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"b\\\", amount: 0, want: ErrInvalid},\\n\\t\\t{name: \\\"negative amount\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"b\\\", amount: -1, want: ErrInvalid},\\n\\t\\t{name: \\\"missing source\\\", id: \\\"tx\\\", from: \\\"missing\\\", to: \\\"b\\\", amount: 1, want: ErrMissingAccount},\\n\\t\\t{name: \\\"missing destination\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"missing\\\", amount: 1, want: ErrMissingAccount},\\n\\t\\t{name: \\\"insufficient funds\\\", id: \\\"tx\\\", from: \\\"a\\\", to: \\\"b\\\", amount: 11, want: ErrInsufficientFunds},\\n\\t}\\n\\n\\tfor _, tt := range tests {\\n\\t\\tt.Run(tt.name, func(t *testing.T) {\\n\\t\\t\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 2})\\n\\t\\t\\t_, err := book.Transfer(context.Background(), tt.id, tt.from, tt.to, tt.amount)\\n\\t\\t\\tif !errors.Is(err, tt.want) {\\n\\t\\t\\t\\tt.Fatalf(\\\"error = %v, want %v\\\", err, tt.want)\\n\\t\\t\\t}\\n\\t\\t\\tassertBalance(t, book, \\\"a\\\", 10)\\n\\t\\t\\tassertBalance(t, book, \\\"b\\\", 2)\\n\\t\\t})\\n\\t}\\n}\\n\\nfunc TestTransferRetryReturnsOriginalReceipt(t *testing.T) {\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 0, \\\"c\\\": 0})\\n\\tfirst, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3)\\n\\tif err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\n\\t// A later transfer changes the current balances, but not the original receipt.\\n\\tif _, err := book.Transfer(context.Background(), \\\"tx-2\\\", \\\"b\\\", \\\"c\\\", 2); err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\tretry, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3)\\n\\tif err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\tif retry != first {\\n\\t\\tt.Fatalf(\\\"retry receipt = %+v, original = %+v\\\", retry, first)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 7)\\n\\tassertBalance(t, book, \\\"b\\\", 1)\\n\\tassertBalance(t, book, \\\"c\\\", 2)\\n}\\n\\nfunc TestTransferIDConflictDoesNotMutate(t *testing.T) {\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 0, \\\"c\\\": 0})\\n\\tif _, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3); err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\n\\tfor _, tt := range []struct {\\n\\t\\tfrom   string\\n\\t\\tto     string\\n\\t\\tamount int64\\n\\t}{\\n\\t\\t{from: \\\"a\\\", to: \\\"c\\\", amount: 3},\\n\\t\\t{from: \\\"b\\\", to: \\\"a\\\", amount: 3},\\n\\t\\t{from: \\\"a\\\", to: \\\"b\\\", amount: 4},\\n\\t} {\\n\\t\\t_, err := book.Transfer(context.Background(), \\\"tx-1\\\", tt.from, tt.to, tt.amount)\\n\\t\\tif !errors.Is(err, ErrConflict) {\\n\\t\\t\\tt.Fatalf(\\\"Transfer(%q, %q, %d) error = %v, want ErrConflict\\\", tt.from, tt.to, tt.amount, err)\\n\\t\\t}\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 7)\\n\\tassertBalance(t, book, \\\"b\\\", 3)\\n\\tassertBalance(t, book, \\\"c\\\", 0)\\n}\\n\\nfunc TestTransferCancelledContextDoesNotMutate(t *testing.T) {\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 10, \\\"b\\\": 0})\\n\\tctx, cancel := context.WithCancel(context.Background())\\n\\tcancel()\\n\\n\\t_, err := book.Transfer(ctx, \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3)\\n\\tif !errors.Is(err, context.Canceled) {\\n\\t\\tt.Fatalf(\\\"error = %v, want context.Canceled\\\", err)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 10)\\n\\tassertBalance(t, book, \\\"b\\\", 0)\\n\\n\\t// The cancelled request must not reserve its ID for a later retry.\\n\\tif _, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 3); err != nil {\\n\\t\\tt.Fatal(err)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 7)\\n\\tassertBalance(t, book, \\\"b\\\", 3)\\n}\\n\\nfunc TestTransferConcurrentSameIDExactlyOnce(t *testing.T) {\\n\\tconst goroutines = 32\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": 1000, \\\"b\\\": 0})\\n\\n\\treceipts := make(chan Receipt, goroutines)\\n\\terrs := make(chan error, goroutines)\\n\\tvar wg sync.WaitGroup\\n\\tfor i := 0; i < goroutines; i++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func() {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\treceipt, err := book.Transfer(context.Background(), \\\"tx-1\\\", \\\"a\\\", \\\"b\\\", 7)\\n\\t\\t\\tif err != nil {\\n\\t\\t\\t\\terrs <- err\\n\\t\\t\\t\\treturn\\n\\t\\t\\t}\\n\\t\\t\\treceipts <- receipt\\n\\t\\t}()\\n\\t}\\n\\twg.Wait()\\n\\tclose(receipts)\\n\\tclose(errs)\\n\\n\\tfor err := range errs {\\n\\t\\tt.Errorf(\\\"concurrent transfer: %v\\\", err)\\n\\t}\\n\\tvar first Receipt\\n\\tcount := 0\\n\\tfor receipt := range receipts {\\n\\t\\tif count == 0 {\\n\\t\\t\\tfirst = receipt\\n\\t\\t} else if receipt != first {\\n\\t\\t\\tt.Errorf(\\\"receipt = %+v, want original %+v\\\", receipt, first)\\n\\t\\t}\\n\\t\\tcount++\\n\\t}\\n\\tif count != goroutines {\\n\\t\\tt.Fatalf(\\\"successful calls = %d, want %d\\\", count, goroutines)\\n\\t}\\n\\tif first.FromBalance != 993 || first.ToBalance != 7 {\\n\\t\\tt.Fatalf(\\\"receipt balances = %+v, want post-transfer balances 993 and 7\\\", first)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 993)\\n\\tassertBalance(t, book, \\\"b\\\", 7)\\n}\\n\\nfunc TestTransferConcurrentDistinctIDs(t *testing.T) {\\n\\tconst transfers = 100\\n\\tbook := NewLedger(map[string]int64{\\\"a\\\": transfers, \\\"b\\\": 0})\\n\\n\\terrs := make(chan error, transfers)\\n\\tvar wg sync.WaitGroup\\n\\tfor i := 0; i < transfers; i++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func() {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\t_, err := book.Transfer(context.Background(), \\\"tx\\\", \\\"a\\\", \\\"b\\\", 1)\\n\\t\\t\\tif err != nil {\\n\\t\\t\\t\\terrs <- err\\n\\t\\t\\t}\\n\\t\\t}()\\n\\t}\\n\\twg.Wait()\\n\\tclose(errs)\\n\\tfor err := range errs {\\n\\t\\tt.Errorf(\\\"concurrent transfer: %v\\\", err)\\n\\t}\\n\\tassertBalance(t, book, \\\"a\\\", 0)\\n\\tassertBalance(t, book, \\\"b\\\", transfers)\\n}\\n\\nfunc assertBalance(t *testing.T, book *Ledger, account string, want int64) {\\n\\tt.Helper()\\n\\tgot, ok := book.Balance(account)\\n\\tif !ok || got != want {\\n\\t\\tt.Fatalf(\\\"Balance(%q) = %d, %v; want %d, true\\\", account, got, ok, want)\\n\\t}\\n}\\n\"}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 2166,
+        "completion_tokens": 3156,
+        "total_tokens": 5322,
+        "prompt_tokens_details": {
+          "cached_tokens": 1677
+        }
+      }
+    },
+    {
+      "step": 6,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "The tests are in place. I noticed the distinct-ID concurrency test was reusing one ID, so I’m correcting it to use unique IDs before formatting and running the race-enabled tests.",
+        "tool_calls": [
+          {
+            "id": "ennXKuczL",
+            "type": "function",
+            "function": {
+              "name": "apply_patch",
+              "arguments": "{\"path\": \"transfer_test.go\", \"old\": \"import (\\n\\t\\\"context\\\"\\n\\t\\\"errors\\\"\\n\\t\\\"sync\\\"\\n\\t\\\"testing\\\"\\n)\", \"new\": \"import (\\n\\t\\\"context\\\"\\n\\t\\\"errors\\\"\\n\\t\\\"fmt\\\"\\n\\t\\\"sync\\\"\\n\\t\\\"testing\\\"\\n)\"}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 4396,
+        "completion_tokens": 650,
+        "total_tokens": 5046,
+        "prompt_tokens_details": {
+          "cached_tokens": 2165
+        }
+      }
+    },
+    {
+      "step": 7,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "wMnbdygBk",
+            "type": "function",
+            "function": {
+              "name": "apply_patch",
+              "arguments": "{\"path\": \"transfer_test.go\", \"old\": \"\\tfor i := 0; i < transfers; i++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func() {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\t_, err := book.Transfer(context.Background(), \\\"tx\\\", \\\"a\\\", \\\"b\\\", 1)\\n\\t\\t\\tif err != nil {\\n\\t\\t\\t\\terrs <- err\\n\\t\\t\\t}\\n\\t\\t}()\\n\\t}\", \"new\": \"\\tfor i := 0; i < transfers; i++ {\\n\\t\\twg.Add(1)\\n\\t\\tgo func(i int) {\\n\\t\\t\\tdefer wg.Done()\\n\\t\\t\\t_, err := book.Transfer(context.Background(), fmt.Sprintf(\\\"tx-%d\\\", i), \\\"a\\\", \\\"b\\\", 1)\\n\\t\\t\\tif err != nil {\\n\\t\\t\\t\\terrs <- err\\n\\t\\t\\t}\\n\\t\\t}(i)\\n\\t}\"}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 4518,
+        "completion_tokens": 217,
+        "total_tokens": 4735,
+        "prompt_tokens_details": {
+          "cached_tokens": 4395
+        }
+      }
+    },
+    {
+      "step": 8,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "ya5vkSZMB",
+            "type": "function",
+            "function": {
+              "name": "format_go",
+              "arguments": "{}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 4745,
+        "completion_tokens": 6,
+        "total_tokens": 4751,
+        "prompt_tokens_details": {
+          "cached_tokens": 4517
+        }
+      }
+    },
+    {
+      "step": 9,
+      "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant",
+        "content": "Formatting succeeded. I’m running the public tests with the race detector now.",
+        "tool_calls": [
+          {
+            "id": "CSmRg6hoZ",
+            "type": "function",
+            "function": {
+              "name": "run_tests",
+              "arguments": "{}"
+            }
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 4770,
+        "completion_tokens": 21,
+        "total_tokens": 4791,
+        "prompt_tokens_details": {
+          "cached_tokens": 4744
+        }
+      }
+    },
+    {
+      "step": 10,
+      "finish_reason": "stop",
+      "message": {
+        "role": "assistant",
+        "content": "Implemented `Ledger.Transfer` with:\n\n- Validation for IDs, accounts, amounts, and funds\n- Mutex-protected, concurrency-safe transfers\n- Idempotent retries and `ErrConflict` handling\n- Context cancellation checks without mutation\n- Receipts preserving post-transfer balances\n\nAdded comprehensive tests, including concurrent same-ID and distinct-ID transfers.\n\nPublic race-enabled tests passed: `ok rigmark.example/ledger`."
+      },
+      "usage": {
+        "prompt_tokens": 4825,
+        "completion_tokens": 934,
+        "total_tokens": 5759,
+        "prompt_tokens_details": {
+          "cached_tokens": 4769
+        }
+      }
+    }
+  ],
+  "acceptance": {
+    "exit_code": 0,
+    "timeout": false,
+    "output": "ok  \trigmark.example/ledger\t1.013s\n",
+    "public_tests": {
+      "exit_code": 0,
+      "timeout": false,
+      "output": "ok  \trigmark.example/ledger\t1.013s\n"
+    }
+  },
+  "changes": {
+    "transfer.go": {
+      "sha256": "b5dfde61ced38dddd45269bf2399f9cb0d0b6bed4ae1c882c8ad9c3350eab30e",
+      "diff": "--- original/transfer.go\n+++ candidate/transfer.go\n@@ -3,10 +3,60 @@\n import \"context\"\n \n func (l *Ledger) Transfer(ctx context.Context, id, from, to string, amount int64) (Receipt, error) {\n-    if amount < 0 { return Receipt{}, ErrInvalid }\n-    if l.balances[from] < amount { return Receipt{}, ErrInsufficientFunds }\n-    l.balances[from] -= amount\n-    l.balances[to] += amount\n-    return Receipt{ID:id, From:from, To:to, Amount:amount,\n-        FromBalance:l.balances[from], ToBalance:l.balances[to]}, nil\n+\tif id == \"\" {\n+\t\treturn Receipt{}, ErrInvalid\n+\t}\n+\tif ctx == nil {\n+\t\treturn Receipt{}, ErrInvalid\n+\t}\n+\tif err := ctx.Err(); err != nil {\n+\t\treturn Receipt{}, err\n+\t}\n+\n+\tl.mu.Lock()\n+\tdefer l.mu.Unlock()\n+\n+\t// Check again after waiting for the lock so a cancellation received while\n+\t// waiting cannot result in a transfer.\n+\tif err := ctx.Err(); err != nil {\n+\t\treturn Receipt{}, err\n+\t}\n+\n+\tif receipt, ok := l.receipts[id]; ok {\n+\t\tif receipt.From != from || receipt.To != to || receipt.Amount != amount {\n+\t\t\treturn Receipt{}, ErrConflict\n+\t\t}\n+\t\treturn receipt, nil\n+\t}\n+\n+\tif from == to || amount <= 0 {\n+\t\treturn Receipt{}, ErrInvalid\n+\t}\n+\tfromBalance, fromOK := l.balances[from]\n+\ttoBalance, toOK := l.balances[to]\n+\tif !fromOK || !toOK {\n+\t\treturn Receipt{}, ErrMissingAccount\n+\t}\n+\tif fromBalance < amount {\n+\t\treturn Receipt{}, ErrInsufficientFunds\n+\t}\n+\n+\tif err := ctx.Err(); err != nil {\n+\t\treturn Receipt{}, err\n+\t}\n+\n+\tfromBalance -= amount\n+\ttoBalance += amount\n+\tl.balances[from] = fromBalance\n+\tl.balances[to] = toBalance\n+\treceipt := Receipt{\n+\t\tID:          id,\n+\t\tFrom:        from,\n+\t\tTo:          to,\n+\t\tAmount:      amount,\n+\t\tFromBalance: fromBalance,\n+\t\tToBalance:   toBalance,\n+\t}\n+\tl.receipts[id] = receipt\n+\treturn receipt, nil\n }\n"
+    },
+    "transfer_test.go": {
+      "sha256": "5a37645c1a9242feb448ba805c1d3ff0988b68a3a3dff7b49484cd36a865b695",
+      "diff": "--- original/transfer_test.go\n+++ candidate/transfer_test.go\n@@ -1,12 +1,200 @@\n package ledger\n \n import (\n-    \"context\"\n-    \"testing\"\n+\t\"context\"\n+\t\"errors\"\n+\t\"fmt\"\n+\t\"sync\"\n+\t\"testing\"\n )\n \n func TestTransferOne(t *testing.T) {\n-    book := NewLedger(map[string]int64{\"a\": 10, \"b\": 0})\n-    got, err := book.Transfer(context.Background(), \"tx-1\", \"a\", \"b\", 3)\n-    if err != nil || got.FromBalance != 7 || got.ToBalance != 3 { t.Fatalf(\"receipt=%+v error=%v\", got, err) }\n-}\n+\tbook := NewLedger(map[string]int64{\"a\": 10, \"b\": 0})\n+\tgot, err := book.Transfer(context.Background(), \"tx-1\", \"a\", \"b\", 3)\n+\tif err != nil || got.FromBalance != 7 || got.ToBalance != 3 {\n+\t\tt.Fatalf(\"receipt=%+v error=%v\", got, err)\n+\t}\n+\tif got.ID != \"tx-1\" || got.From != \"a\" || got.To != \"b\" || got.Amount != 3 {\n+\t\tt.Fatalf(\"unexpected receipt: %+v\", got)\n+\t}\n+\tassertBalance(t, book, \"a\", 7)\n+\tassertBalance(t, book, \"b\", 3)\n+}\n+\n+func TestTransferValidationDoesNotMutate(t *testing.T) {\n+\ttests := []struct {\n+\t\tname   string\n+\t\tid     string\n+\t\tfrom   string\n+\t\tto     string\n+\t\tamount int64\n+\t\twant   error\n+\t}{\n+\t\t{name: \"empty ID\", id: \"\", from: \"a\", to: \"b\", amount: 1, want: ErrInvalid},\n+\t\t{name: \"same account\", id: \"tx\", from: \"a\", to: \"a\", amount: 1, want: ErrInvalid},\n+\t\t{name: \"zero amount\", id: \"tx\", from: \"a\", to: \"b\", amount: 0, want: ErrInvalid},\n+\t\t{name: \"negative amount\", id: \"tx\", from: \"a\", to: \"b\", amount: -1, want: ErrInvalid},\n+\t\t{name: \"missing source\", id: \"tx\", from: \"missing\", to: \"b\", amount: 1, want: ErrMissingAccount},\n+\t\t{name: \"missing destination\", id: \"tx\", from: \"a\", to: \"missing\", amount: 1, want: ErrMissingAccount},\n+\t\t{name: \"insufficient funds\", id: \"tx\", from: \"a\", to: \"b\", amount: 11, want: ErrInsufficientFunds},\n+\t}\n+\n+\tfor _, tt := range tests {\n+\t\tt.Run(tt.name, func(t *testing.T) {\n+\t\t\tbook := NewLedger(map[string]int64{\"a\": 10, \"b\": 2})\n+\t\t\t_, err := book.Transfer(context.Background(), tt.id, tt.from, tt.to, tt.amount)\n+\t\t\tif !errors.Is(err, tt.want) {\n+\t\t\t\tt.Fatalf(\"error = %v, want %v\", err, tt.want)\n+\t\t\t}\n+\t\t\tassertBalance(t, book, \"a\", 10)\n+\t\t\tassertBalance(t, book, \"b\", 2)\n+\t\t})\n+\t}\n+}\n+\n+func TestTransferRetryReturnsOriginalReceipt(t *testing.T) {\n+\tbook := NewLedger(map[string]int64{\"a\": 10, \"b\": 0, \"c\": 0})\n+\tfirst, err := book.Transfer(context.Background(), \"tx-1\", \"a\", \"b\", 3)\n+\tif err != nil {\n+\t\tt.Fatal(err)\n+\t}\n+\n+\t// A later transfer changes the current balances, but not the original receipt.\n+\tif _, err := book.Transfer(context.Background(), \"tx-2\", \"b\", \"c\", 2); err != nil {\n+\t\tt.Fatal(err)\n+\t}\n+\tretry, err := book.Transfer(context.Background(), \"tx-1\", \"a\", \"b\", 3)\n+\tif err != nil {\n+\t\tt.Fatal(err)\n+\t}\n+\tif retry != first {\n+\t\tt.Fatalf(\"retry receipt = %+v, original = %+v\", retry, first)\n+\t}\n+\tassertBalance(t, book, \"a\", 7)\n+\tassertBalance(t, book, \"b\", 1)\n+\tassertBalance(t, book, \"c\", 2)\n+}\n+\n+func TestTransferIDConflictDoesNotMutate(t *testing.T) {\n+\tbook := NewLedger(map[string]int64{\"a\": 10, \"b\": 0, \"c\": 0})\n+\tif _, err := book.Transfer(context.Background(), \"tx-1\", \"a\", \"b\", 3); err != nil {\n+\t\tt.Fatal(err)\n+\t}\n+\n+\tfor _, tt := range []struct {\n+\t\tfrom   string\n+\t\tto     string\n+\t\tamount int64\n+\t}{\n+\t\t{from: \"a\", to: \"c\", amount: 3},\n+\t\t{from: \"b\", to: \"a\", amount: 3},\n+\t\t{from: \"a\", to: \"b\", amount: 4},\n+\t} {\n+\t\t_, err := book.Transfer(context.Background(), \"tx-1\", tt.from, tt.to, tt.amount)\n+\t\tif !errors.Is(err, ErrConflict) {\n+\t\t\tt.Fatalf(\"Transfer(%q, %q, %d) error = %v, want ErrConflict\", tt.from, tt.to, tt.amount, err)\n+\t\t}\n+\t}\n+\tassertBalance(t, book, \"a\", 7)\n+\tassertBalance(t, book, \"b\", 3)\n+\tassertBalance(t, book, \"c\", 0)\n+}\n+\n+func TestTransferCancelledContextDoesNotMutate(t *testing.T) {\n+\tbook := NewLedger(map[string]int64{\"a\": 10, \"b\": 0})\n+\tctx, cancel := context.WithCancel(context.Background())\n+\tcancel()\n+\n+\t_, err := book.Transfer(ctx, \"tx-1\", \"a\", \"b\", 3)\n+\tif !errors.Is(err, context.Canceled) {\n+\t\tt.Fatalf(\"error = %v, want context.Canceled\", err)\n+\t}\n+\tassertBalance(t, book, \"a\", 10)\n+\tassertBalance(t, book, \"b\", 0)\n+\n+\t// The cancelled request must not reserve its ID for a later retry.\n+\tif _, err := book.Transfer(context.Background(), \"tx-1\", \"a\", \"b\", 3); err != nil {\n+\t\tt.Fatal(err)\n+\t}\n+\tassertBalance(t, book, \"a\", 7)\n+\tassertBalance(t, book, \"b\", 3)\n+}\n+\n+func TestTransferConcurrentSameIDExactlyOnce(t *testing.T) {\n+\tconst goroutines = 32\n+\tbook := NewLedger(map[string]int64{\"a\": 1000, \"b\": 0})\n+\n+\treceipts := make(chan Receipt, goroutines)\n+\terrs := make(chan error, goroutines)\n+\tvar wg sync.WaitGroup\n+\tfor i := 0; i < goroutines; i++ {\n+\t\twg.Add(1)\n+\t\tgo func() {\n+\t\t\tdefer wg.Done()\n+\t\t\treceipt, err := book.Transfer(context.Background(), \"tx-1\", \"a\", \"b\", 7)\n+\t\t\tif err != nil {\n+\t\t\t\terrs <- err\n+\t\t\t\treturn\n+\t\t\t}\n+\t\t\treceipts <- receipt\n+\t\t}()\n+\t}\n+\twg.Wait()\n+\tclose(receipts)\n+\tclose(errs)\n+\n+\tfor err := range errs {\n+\t\tt.Errorf(\"concurrent transfer: %v\", err)\n+\t}\n+\tvar first Receipt\n+\tcount := 0\n+\tfor receipt := range receipts {\n+\t\tif count == 0 {\n+\t\t\tfirst = receipt\n+\t\t} else if receipt != first {\n+\t\t\tt.Errorf(\"receipt = %+v, want original %+v\", receipt, first)\n+\t\t}\n+\t\tcount++\n+\t}\n+\tif count != goroutines {\n+\t\tt.Fatalf(\"successful calls = %d, want %d\", count, goroutines)\n+\t}\n+\tif first.FromBalance != 993 || first.ToBalance != 7 {\n+\t\tt.Fatalf(\"receipt balances = %+v, want post-transfer balances 993 and 7\", first)\n+\t}\n+\tassertBalance(t, book, \"a\", 993)\n+\tassertBalance(t, book, \"b\", 7)\n+}\n+\n+func TestTransferConcurrentDistinctIDs(t *testing.T) {\n+\tconst transfers = 100\n+\tbook := NewLedger(map[string]int64{\"a\": transfers, \"b\": 0})\n+\n+\terrs := make(chan error, transfers)\n+\tvar wg sync.WaitGroup\n+\tfor i := 0; i < transfers; i++ {\n+\t\twg.Add(1)\n+\t\tgo func(i int) {\n+\t\t\tdefer wg.Done()\n+\t\t\t_, err := book.Transfer(context.Background(), fmt.Sprintf(\"tx-%d\", i), \"a\", \"b\", 1)\n+\t\t\tif err != nil {\n+\t\t\t\terrs <- err\n+\t\t\t}\n+\t\t}(i)\n+\t}\n+\twg.Wait()\n+\tclose(errs)\n+\tfor err := range errs {\n+\t\tt.Errorf(\"concurrent transfer: %v\", err)\n+\t}\n+\tassertBalance(t, book, \"a\", 0)\n+\tassertBalance(t, book, \"b\", transfers)\n+}\n+\n+func assertBalance(t *testing.T, book *Ledger, account string, want int64) {\n+\tt.Helper()\n+\tgot, ok := book.Balance(account)\n+\tif !ok || got != want {\n+\t\tt.Fatalf(\"Balance(%q) = %d, %v; want %d, true\", account, got, ok, want)\n+\t}\n+}\n"
+    }
+  },
+  "run_group": "1e8faeaab77b43a493f816f25e813b4f"
+}
