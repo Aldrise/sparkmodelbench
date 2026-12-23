@@ -6,7 +6,7 @@
 
 # SparkModelBench
 
-**[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)** · [What do the badges mean?](#serving-precision) · [How is quality scored?](#reading-quality-and-prompt-nll)
+**[View the Public Leaderboard →](https://enntity.github.io/sparkmodelbench/)** · [What do the labels mean?](#serving-precision) · [How is quality scored?](#reading-quality-and-prompt-nll)
 
 **SparkModelBench runs Alex Ellis’s RigMark and RigMark Quality with the settings we use to compare Spark inference servers.** Alex Ellis and OpenFaaS Ltd publish both projects under the MIT license. The serving prompts, decode and prefill measurements, quality tasks, tools, graders and upstream receipts come from their work. [RigMark](https://github.com/alexellis/rigmark) · [RigMark Quality](https://github.com/alexellis/rigmark-quality)
 
@@ -72,18 +72,20 @@ SparkIndex places are set within each model family and hardware tier. Each packa
 
 ## Serving precision
 
-Badges appear as words beside each engine, and the top pick spells out its warnings. Both levels of Lossy show the same word, and the top pick gives the measured increase. Follow an engine's receipts for the evidence. Badges can appear together and add no points. The same rules apply to every publisher, including Enntity, for both current and historical runs.
+Every engine shows one line about its weights, answering two questions: whose weights are these, and does the engine run them unchanged? When the top pick alters them, the page offers the best unchanged engine and what it costs. `?weights=unchanged` ranks only those engines. Warnings appear as words beside an engine, and the top pick spells them out. Follow an engine's receipts for the evidence. Labels can appear together and add no points. The same rules apply to every publisher, including Enntity, for both current and historical runs.
 
-| Badge | What it tells you |
+| Label | What it tells you |
 |---|---|
-| 🟢 **Native** | The engine preserves the precision of the model file supplied by its provider. That file may already be quantized. Green says nothing about the quality of the quantization or the answers. |
-| 🟡 **Lossy** | The largest increase in prompt NLL is **above +0.015 and at most +0.050** nats per token. |
-| 🔴 **Lossy** | The largest increase is **above +0.050** nats per token. |
-| ![Dashed question mark](site/assets/incomplete.svg) **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. The run's receipts show what is missing. |
+| **Original weights, unchanged** | The engine runs the model's own release exactly as published, with a full-precision KV cache. |
+| **nvidia FP4-Local quant, unchanged** | The same, for a quant someone else published. The name comes from the checkpoint in the receipt. This says nothing about the quality of that quant or its answers. |
+| **Altered** | The engine converts the weights, uses reduced-precision math, or compresses the KV cache. If only the KV cache changed, the label says so. |
+| **Weights not verified** | We could not confirm how the engine treats the checkpoint. |
+| **Predictions drift** | The largest increase in prompt NLL is above +0.015 nats per token. In the data this is `lossy`: yellow up to +0.050, red above it. |
+| **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. The run's receipts show what is missing. |
 
-**Native** uses the specific checkpoint as its baseline. The target is the model that chooses the final words. The KV cache is its working memory of earlier text. Serving a provider’s three-bit or FP4 model unchanged can qualify. A precision-changing overlay, a local conversion, extra approximations in reading, verification or generation, or a reduced target cache such as FP8 rules out Native. Reversible packing and a draft fully checked by the unchanged target preserve eligibility. Missing evidence earns no Native badge.
+**Unchanged** is `badges.native` in the data and uses the specific checkpoint as its baseline. The target is the model that chooses the final words. The KV cache is its working memory of earlier text. Serving a provider’s three-bit or FP4 model unchanged can qualify. A precision-changing overlay, a local conversion, extra approximations in reading, verification or generation, or a reduced target cache such as FP8 rules it out. Reversible packing and a draft fully checked by the unchanged target preserve eligibility. Missing evidence never earns this label.
 
-**Lossy** means the server predicted a fixed text less well than the [historical reference](leaderboard/nll_references.json) by more than the scoring tolerance. Compare the short and 32K results to their own references. Use the largest available signed difference, with the published four-decimal inputs. At +0.015 there is no warning. At +0.050 the warning is yellow. A lower NLL never triggers a warning or cancels an increase on the other test. An incomplete run can still show a warning for a measured result. A model served exactly as shipped can earn both Native and Lossy. The test cannot isolate the cause, guarantee answer quality or verify every generation shortcut. Some references include the run itself. The reference list records where each value came from.
+**Predictions drift** means the server predicted a fixed text less well than the [historical reference](leaderboard/nll_references.json) by more than the scoring tolerance. Compare the short and 32K results to their own references. Use the largest available signed difference, with the published four-decimal inputs. At +0.015 there is no warning. At +0.050 the warning is yellow. A lower NLL never triggers a warning or cancels an increase on the other test. An incomplete run can still show a warning for a measured result. A model served exactly as shipped can be unchanged and still drift. The test cannot isolate the cause, guarantee answer quality or verify every generation shortcut. Some references include the run itself. The reference list records where each value came from.
 
 **Incomplete** covers missing, capped, skipped or unsupported NLL measurements, missing comparisons and invalid token probabilities. For prefill, check 8K, 32K, 64K, 128K and 256K wherever the input plus eight output tokens fits the recorded context limit. Require cold and immediate replay timings, three pairs per depth and explicit zero reused input tokens for every cold read. A context-limit exclusion is automatic. A server error, an unsupported endpoint or absent cache counters leave a gap. A slow replay with valid evidence counts as measured. The 256K coverage check does not change the scored 8K–128K range.
 

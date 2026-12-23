@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, replay, sparks, view, writeLink } from "./picks.mjs?v=1";
+import { USES, clock, loadBoard, menu, readLink, replay, sparks, view, writeLink } from "./picks.mjs?v=2";
 
 const ROW_LIMIT = 8;
 const $ = (id) => document.getElementById(id);
@@ -163,13 +163,13 @@ function drawRanking() {
     return `<button type="button" data-run="${esc(e.id)}" aria-label="${esc(label)}"><strong>${esc(e.name)}</strong>${more}</button>`;
   };
   const role = (e) => (e === now.top ? (solo ? "Only entry" : "Top pick") : e === now.rival ? "Comparing" : "Compare");
-  const heads = showDetail ? ["Place", "Engine", ...now.facts.map((f) => f.label)] : ["Place", "Engine", now.head];
+  const heads = showDetail ? ["Place", "Engine", ...now.facts.filter((f) => !f.words).map((f) => f.label)] : ["Place", "Engine", now.head];
   $("ranking").className = showDetail ? "full" : "simple";
   $("ranking").innerHTML = `<thead><tr>${heads.map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => {
     const cells = showDetail ? r.cells.map((c) => `<td>${esc(c)}</td>`).join("")
       : `<td><div class="score"><b>${esc(r.value)}</b><span class="bar"><i style="width:${r.share * 100}%"></i></span><span class="quiet">${role(r.engine)}</span></div></td>`;
-    const setup = `<small>${esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
-    return `<tr${r.engine === now.top ? ' class="top"' : ""}><td class="place">${r.place}</td><th scope="row">${button(r, showDetail ? "" : setup)}</th>${cells}</tr>`;
+    const setup = `<small><b${r.engine.weights.unchanged ? ' class="unchanged"' : ""}>${esc(r.engine.weights.label)}</b> ${showDetail ? "" : esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
+    return `<tr${r.engine === now.top ? ' class="top"' : ""}><td class="place">${r.place}</td><th scope="row">${button(r, setup)}</th>${cells}</tr>`;
   }).join("")}</tbody>`;
   $("detail").textContent = showDetail ? "Show the simple ranking" : "Show every measurement";
   $("more").hidden = now.rows.length <= ROW_LIMIT;
@@ -184,6 +184,9 @@ function draw() {
   for (const p of picks) p.textContent = labels[p.dataset.menu];
   $("answer").textContent = `Run ${top.name}.`;
   $("reason").textContent = now.reason;
+  $("weights").textContent = `${now.weights.says} ${now.weights.offer}`;
+  $("swap").textContent = now.weights.action;
+  $("swap").hidden = !now.weights.next;
   $("cautions").innerHTML = now.cautions.map((c) => `<p>${esc(c)}</p>`).join("");
   $("get").href = top.source;
   $("receipts").href = top.receipts;
@@ -191,7 +194,7 @@ function draw() {
   $("raceTitle").textContent = race.title;
   $("raceNote").textContent = `${race.note} Replayed from measured speeds, in real time.`;
   $("facts").innerHTML = now.facts.map((f) => {
-    const cell = (who) => `<td class="${f.winner === who ? "won" : f.winner ? "lost" : ""}">${esc(f[who])}</td>`;
+    const cell = (who) => `<td class="${f.words ? "words" : f.winner === who ? "won" : f.winner ? "lost" : ""}">${esc(f[who])}</td>`;
     return `<tr><th scope="row">${esc(f.label)}<small>${esc(f.hint)}</small></th>${cell("top")}${cell("rival")}</tr>`;
   }).join("");
   $("listTitle").textContent = now.title;
@@ -223,6 +226,7 @@ function listen() {
   $("ask").addEventListener("keydown", menuKeys);
   $("ask").addEventListener("focusout", (e) => { if (e.relatedTarget && !e.relatedTarget.closest("[data-menu], #menu")) closeMenu(); });
   $("again").addEventListener("click", play);
+  $("swap").addEventListener("click", () => { showAll = false; go(now.weights.next); });
   $("more").addEventListener("click", () => { showAll = !showAll; drawRanking(); });
   $("detail").addEventListener("click", () => { showDetail = !showDetail; drawRanking(); });
   $("ranking").addEventListener("click", (e) => {

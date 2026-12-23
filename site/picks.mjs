@@ -8,7 +8,7 @@ const fixed = (digits) => (v) => v.toLocaleString("en-US", { minimumFractionDigi
 const one = fixed(1);
 const whole = fixed(0);
 const seconds = (v) => fixed(v < 1 ? 2 : 1)(v) + " s";
-const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(3);
+const signed = (v) => (Math.abs(v) < 0.0005 ? "" : v > 0 ? "+" : "−") + Math.abs(v).toFixed(3);
 const slug = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 export const sparks = (n) => count(n, "Spark");
@@ -27,6 +27,7 @@ const OLD_SORTS = { decode_code: "code", prefill_32k: "documents", c8_agg: "user
 
 // better: 1 when higher wins, -1 when lower wins, 0 when neither does.
 export const FACTS = [
+  { label: "Weights", hint: "as released, or altered", value: (e) => e.weights.label, show: String, better: 0, words: true },
   { label: "SparkIndex", hint: "full score, out of 100", value: (e) => e.index, show: one, better: 1 },
   { label: "Writes code", hint: "tokens per second", value: (e) => e.code, show: one, better: 1 },
   { label: "Writes prose", hint: "tokens per second", value: (e) => e.prose, show: one, better: 1 },
@@ -42,6 +43,30 @@ export const FACTS = [
 function clockPolicy(run) {
   if (run.gpu_clock_limit_mhz) return `${whole(run.gpu_clock_limit_mhz)} MHz cap`;
   return run.gpu_clock_capped === false ? "uncapped GPU clock" : "";
+}
+
+// The receipt names the exact checkpoint: "unsloth/Model-GGUF (UD-Q4_K_XL)" is the unsloth UD-Q4_K_XL quant.
+function quantName(run) {
+  const [, org, repo, file] = /^([\w.-]+)\/([\w.-]+)(?: \(([\w.-]+))?/.exec(run.appliance.model) || [];
+  if (!org) return null;
+  const model = [run.model_display, run.model_family].find((m) => (file || repo).toLowerCase().startsWith(m.toLowerCase() + "-"));
+  return `${org} ${(file || repo).slice(model ? model.length + 1 : 0)}`;
+}
+
+// Two questions in one line: whose weights are these, and does the engine run them unchanged?
+function servedWeights(run) {
+  const { target, kv } = run.precision;
+  if (run.badges.native) {
+    const name = quantName(run);
+    const what = target === "native" ? "original weights" : name ? `${name} quant` : "quantized weights";
+    return { unchanged: true, what, label: `${what.startsWith("original") || !name ? what[0].toUpperCase() + what.slice(1) : what}, unchanged`, says: `It serves the ${what}, unchanged.` };
+  }
+  if (run.checkpoint_use === "modified") return { unchanged: false, label: "Altered weights or math", says: "It alters the weights or how they’re computed." };
+  if (run.checkpoint_use === "as_shipped" && kv !== "unknown") {
+    const format = kv === "other-reduced" ? "" : kv.toUpperCase();
+    return { unchanged: false, label: `Altered: ${format || "reduced"} KV cache`, says: `It keeps the weights but compresses its KV cache${format && ` to ${format}`}.` };
+  }
+  return { unchanged: false, label: "Weights not verified", says: "It isn’t verified as serving the weights unchanged." };
 }
 
 function toEngine(run) {
@@ -64,13 +89,13 @@ function toEngine(run) {
     eight: concurrency?.["8"]?.aggregate_tokens_s, stream: concurrency?.["8"]?.stream_tokens_s, streamWait: concurrency?.["8"]?.stream_ttft_s,
     four: c4?.median_wall_s, tasks: quality?.passed, lookups: needles?.passed,
     nll: deltas.length ? Math.max(...deltas) : null,
-    badges: run.badges, temperature: run.fixed_temperature,
+    weights: servedWeights(run), badges: run.badges, temperature: run.fixed_temperature,
   };
 }
 
-// Short names, falling back to the full name, then the model variant, until each is unique.
+// Short names keep a one-word mode such as (Strict), because it changes what you run. Then falling back to the full name, then the model variant, until each is unique.
 function nameEngines(engines) {
-  const options = [(e) => e.full.split(/ \(| · | \[/)[0], (e) => e.full, (e) => `${e.full}, ${e.variant}`, (e) => `${e.full}, ${e.id}`];
+  const options = [(e) => /^[^(·[]+ \([A-Z][a-z]+\)/.exec(e.full)?.[0] || e.full.split(/ \(| · | \[/)[0], (e) => e.full, (e) => `${e.full}, ${e.variant}`, (e) => `${e.full}, ${e.id}`];
   for (const e of engines) e.name = options.map((f) => f(e)).find((name, i) => engines.filter((x) => options[i](x) === name).length === 1);
 }
 
@@ -120,8 +145,11 @@ export function readLink(search, board) {
   const asked = get("for"), sort = get("sort");
   const use = Object.hasOwn(USES, asked) ? asked : Object.hasOwn(OLD_SORTS, sort) ? OLD_SORTS[sort] : "everything";
 
+  // Older pages called this precision=native or precision=lossless.
+  const unchanged = ["unchanged", "native", "lossless"].includes(get("weights", "precision", "fidelity").toLowerCase());
+
   const id = get("run").toLowerCase(), exact = id && [...board.byId.values()].find((e) => e.id.toLowerCase() === id);
-  if (exact) return { model: exact.model, tier: exact.tier, use, run: exact.id };
+  if (exact) return { model: exact.model, tier: exact.tier, use, unchanged, run: exact.id };
 
   const query = get("q", "search"), named = get("model", "family");
   let found = findModel(board, named || query);
@@ -130,15 +158,16 @@ export function readLink(search, board) {
     const hits = [...board.byId.values()].filter((e) => !e.archived && slug(e.full).includes(slug(query)) && slug(query)
       && (!found.model || e.model === found.model) && (!tier || e.tier === tier));
     const hit = best(hits);
-    if (hit) return { model: hit.model, tier: hit.tier, use, run: hit.id };
+    if (hit) return { model: hit.model, tier: hit.tier, use, unchanged, run: hit.id };
   }
   const group = nearest(board, found.model, tier);
-  return { model: group.model, tier: group.tier, use, run: found.run && group.tier === found.tier ? found.run : null };
+  return { model: group.model, tier: group.tier, use, unchanged, run: found.run && group.tier === found.tier ? found.run : null };
 }
 
-export function writeLink({ model, tier, use, run }) {
+export function writeLink({ model, tier, use, unchanged, run }) {
   const params = new URLSearchParams({ model, tier: "tp" + tier });
   if (use !== "everything") params.set("for", use);
+  if (unchanged) params.set("weights", "unchanged");
   if (run) params.set("run", run);
   return "?" + params;
 }
@@ -171,9 +200,9 @@ function raceTitle(r, top, rival) {
 
 /* The answer. */
 
-function reasonFor(use, list, tier) {
+function reasonFor(use, list, tier, unchanged) {
   const [top, next] = list, { value, show, say } = USES[use];
-  if (!next) return `It’s the only engine tested for this model on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
+  if (!next) return `It’s the only engine ${unchanged ? "verified as serving this model unchanged" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
   if (use === "everything") {
     const near = list.filter((e) => e !== top && top.index - e.index < 1.05).length;
     return near
@@ -187,13 +216,42 @@ function reasonFor(use, list, tier) {
     : show(mine) === show(theirs) || (use !== "answers" && percent < 1) ? `level with ${next.name}`
     : use === "answers" ? `ahead of ${next.name}` : `${percent}% faster than ${next.name}`;
   const place = 1 + list.filter((e) => e.index > top.index).length;
-  const overall = place === 1 ? "" : ` On the full score it places ${place} of ${list.length}, behind ${best(list).name}.`;
+  const overall = place === 1 ? "" : ` On the full score it places ${place} of ${list.length}${unchanged ? " unchanged engines" : ""}, behind ${best(list).name}.`;
   return `${say(top)}, ${lead}.${overall}`;
+}
+
+// What the unchanged engine gives up against the overall pick, in terms of the chosen use.
+function costOf(use, top, alt) {
+  const slower = (a, b) => {
+    const percent = Math.round((1 - b / a) * 100);
+    return percent >= 1 ? `${percent}% slower` : percent <= -1 ? `${-percent}% faster` : "at the same speed";
+  };
+  const points = (a, b) => { const gap = Number(one(a)) - Number(one(b)); return gap > 0 ? `${one(gap)} points lower` : "level with the pick above"; };
+  if (use === "everything") {
+    const code = has(top.code) && has(alt.code) ? `, and writes code ${slower(top.code, alt.code)}` : "";
+    return `${alt.name} scores ${one(alt.index)}, ${points(top.index, alt.index)}${code}.`;
+  }
+  const { value, say } = USES[use], [a, b] = [top, alt].map(value);
+  if (!has(b)) return `${alt.name} hasn’t been measured on this, but scores ${one(alt.index)} out of 100.`;
+  const said = say(alt);
+  return `${alt.name} ${said[0].toLowerCase()}${said.slice(1)}, ${use === "answers" ? points(a, b) : slower(a, b)}.`;
+}
+
+function weightsFor(state, everyone, top, unchanged) {
+  const says = top.weights.says, change = (next) => ({ ...state, run: null, ...next });
+  if (unchanged) {
+    const overall = everyone[0];
+    return { says, offer: overall === top ? "It’s the top pick either way." : `Only unchanged engines are ranked here. With altered engines included, ${overall.name} comes first.`, action: "Include altered engines", next: change({ unchanged: false }) };
+  }
+  if (top.weights.unchanged) return { says, offer: "", action: "", next: null };
+  const alt = everyone.find((e) => e.weights.unchanged);
+  if (!alt) return { says, offer: "No engine here is verified as serving this model unchanged.", action: "", next: null };
+  return { says, offer: `Want them unchanged? ${costOf(state.use, top, alt)} It serves the ${alt.weights.what}.`, action: `Run ${alt.name} instead`, next: change({ unchanged: true, run: top.id }) };
 }
 
 function cautionsFor(e) {
   const { lossy, incomplete } = e.badges, out = [];
-  if (lossy) out.push(`Lossy: it finds a fixed text harder to predict than the reference, by ${signed(e.nll)} NLL.`);
+  if (lossy) out.push(`Predictions drift: it finds a fixed text harder to predict than the reference, by ${signed(e.nll)} NLL.`);
   if (incomplete) {
     const gaps = [incomplete.short || incomplete.long_32k ? "prompt predictions" : "", incomplete.prefill ? "cold reading speed" : ""].filter(Boolean);
     out.push(`Incomplete: not every check of its ${gaps.join(" and ")} could be verified.`);
@@ -203,12 +261,13 @@ function cautionsFor(e) {
 }
 
 const badgeWords = (e) => [
-  e.badges.native && "Native", e.badges.lossy && "Lossy", e.badges.incomplete && "Incomplete", has(e.temperature) && `Temp ${one(e.temperature)}`,
+  e.badges.lossy && "Predictions drift", e.badges.incomplete && "Incomplete", has(e.temperature) && `Temp ${one(e.temperature)}`,
 ].filter(Boolean).join(", ");
 
-export function view(board, { model, tier, use, run }) {
-  const { value, show, max, head, label } = USES[use];
-  const list = ranked(nearest(board, model, tier).engines, use), top = list[0];
+export function view(board, state) {
+  const { model, tier, use, run } = state, { value, show, max, head, label } = USES[use];
+  const everyone = ranked(nearest(board, model, tier).engines, use), exact = everyone.filter((e) => e.weights.unchanged);
+  const unchanged = state.unchanged && exact.length > 0, list = unchanged ? exact : everyone, top = list[0];
   const chosen = board.byId.get(run);
   const rival = (chosen && chosen !== top && chosen.model === top.model && chosen.tier === top.tier && chosen) || list[1] || null;
   const setup = race(use, top, rival);
@@ -216,19 +275,19 @@ export function view(board, { model, tier, use, run }) {
   const numbers = shown.map((s) => (s === null ? null : Number(s.replace(/,/g, ""))));
   const most = max || Math.max(...numbers);
   return {
-    top, rival, reason: reasonFor(use, list, tier), cautions: cautionsFor(top),
+    top, rival, reason: reasonFor(use, list, tier, unchanged), weights: weightsFor(state, everyone, top, unchanged), cautions: cautionsFor(top),
     race: { ...setup, title: raceTitle(setup, top, rival) },
     facts: FACTS.map((f) => {
       const [a, b] = [top, rival].map((e) => (e ? f.value(e) : null));
       const [top_, rival_] = [a, b].map((v) => (has(v) ? f.show(v) : "Not measured"));
       const gap = has(a) && has(b) && top_ !== rival_ ? (a - b) * f.better : 0;
-      return { label: f.label, hint: f.hint, top: top_, rival: rival ? rival_ : "", winner: gap > 0 ? "top" : gap < 0 ? "rival" : "" };
+      return { label: f.label, hint: f.hint, words: f.words, top: top_, rival: rival ? rival_ : "", winner: gap > 0 ? "top" : gap < 0 ? "rival" : "" };
     }),
-    title: list.length === 1 ? "The one engine tested" : `All ${list.length} engines, ranked for ${label}`, head,
+    title: list.length === 1 ? `The one ${unchanged ? "unchanged engine" : "engine tested"}` : `${unchanged ? `${list.length} unchanged` : `All ${list.length}`} engines, ranked for ${label}`, head,
     rows: list.map((engine, i) => ({
       engine, badges: badgeWords(engine), value: shown[i] ?? "–", share: numbers[i] === null ? 0 : numbers[i] / most,
       place: numbers[i] === null || list.length === 1 ? "–" : 1 + numbers.filter((n) => n !== null && n > numbers[i]).length,
-      cells: FACTS.map((f) => (has(f.value(engine)) ? f.show(f.value(engine)) : "–")),
+      cells: FACTS.filter((f) => !f.words).map((f) => (has(f.value(engine)) ? f.show(f.value(engine)) : "–")),
     })),
   };
 }
