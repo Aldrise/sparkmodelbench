@@ -18,7 +18,7 @@
 |---|---|
 | RigMark, protocol 1.3.0 | Five code, prose and structured-output samples each. 8,192-token cap, temperature zero, low reasoning effort by default. Record decode tok/s, time to last output and completion gates. |
 | RigMark prefill | Its exact token-ID workload at 8K, 32K, 64K, 128K and 256K, three first/immediate-replay pairs per depth. Include the eight-token output reserve when checking the context limit. |
-| RigMark Quality ([PR #8](https://github.com/alexellis/rigmark-quality/pull/8)) | All 12 self-contained tasks (`python-expiry`, `node-idempotency`, `go-worker-pool`, `go-transfer-ledger`, `statement-redact`, `stock-transfer`, `payment-recovery`, `ticket-routing`, `evidence-revisions`, `multilingual-evidence`, `long-context-retrieval`, `security-boundary`). Each gets a 300-second agent budget and an 8,192-token cap per response. Report checks, conversation finish, seconds and output tokens across turns. Grading time is included in elapsed seconds. Temporarily pinned to `Enntity/rigmark-quality` while [upstream PR #8](https://github.com/alexellis/rigmark-quality/pull/8) is open (accepts `ErrMissingAccount` alongside `ErrInvalid` for empty account names in `go-transfer-ledger`). |
+| RigMark Quality ([Enntity fork](https://github.com/Enntity/rigmark-quality/tree/sparkmodelbench)) | All 12 self-contained tasks (`python-expiry`, `node-idempotency`, `go-worker-pool`, `go-transfer-ledger`, `statement-redact`, `stock-transfer`, `payment-recovery`, `ticket-routing`, `evidence-revisions`, `multilingual-evidence`, `long-context-retrieval`, `security-boundary`). Each gets a 300-second agent budget and a 16,384-token cap per response. Report checks, conversation finish, seconds and output tokens across turns. Grading time is included in elapsed seconds. See [what the fork changes](#rigmark-quality-fork). |
 | Enntity’s staggered C4 | Four distinct field-guide prompts of approximately 16K tokens arrive at 0, 1, 2 and 3 seconds, each with a 400-token output budget. Discard one warm-up and retain all three measured rounds, including each stream’s actual start, first token and visible stalls. |
 | Enntity’s fidelity (`fidelity`) | Teacher-forced prompt NLL over frozen `fidelity_corpus.json`: 46 short code/prose chunks (≤750–850 tokens each, ~24K tokens total, compatible with engines capped at 1,024 prompt-logprob tokens) plus one contiguous ~32K-token codebase document, via `/v1/completions` (`echo=true, logprobs=1` with fallback to `prompt_logprobs=0` and then SGLang `/generate`, skipping the first 32 tokens per prompt). Records `mean_nll`, `ppl`, and `non_finite` counts; marks `supported: false` cleanly if an endpoint omits prompt logprobs. |
 | Enntity’s 2-hop needles (`needles`) | Deterministic 2-hop `key -> code -> 8-digit value` retrieval across 16K, 32K, 64K and 128K target depths (2 unique tables × 3 stratified queries per depth = 24 queries total, serial, temperature 0, 2,048-token cap, `reasoning_effort=low`). Grades exact 8-digit match in visible final output only. |
@@ -26,6 +26,16 @@
 **Optional: RigMark concurrency.** `--lanes ... concurrency` adds RigMark's own concurrency sweep: 1, 2, 4 and 8 code requests released together through a barrier, 256 output tokens each, three rounds per level, at the same effort as the other lanes. It reports aggregate throughput (prefill and scheduling included), per-stream decode and per-stream time to first token, and keeps RigMark's raw rounds in `concurrency.json`. It is RigMark's workload, not an Enntity addition, and it is not in the default suite. Name it on both contenders when you compare.
 
 The upstream checkouts and licenses are pinned in [upstream/rigmark](upstream/rigmark) and [upstream/rigmark-quality](upstream/rigmark-quality). Enntity’s parameter choices are in [protocol.json](protocol.json).
+
+### RigMark Quality fork
+
+We pin `Enntity/rigmark-quality` until these changes land upstream:
+
+- `go-transfer-ledger` accepts `ErrMissingAccount` as well as `ErrInvalid` for an empty account name ([PR #8](https://github.com/alexellis/rigmark-quality/pull/8)).
+- `payment-recovery` accepts a reported balance of `5,000` as well as `5000` ([PR #9](https://github.com/alexellis/rigmark-quality/pull/9)).
+- The harness enforces the output cap. If a server reports more completion tokens than `max_tokens` allows, the response stays in the receipt, its tool calls and answer are not applied, and the task stops with `server exceeded output token cap`. This relies on the server's own usage counts.
+
+**Protocol 3** adds the last two changes and raises the quality cap from 8,192 to 16,384 tokens per response. At 8,192, reasoning models often ran out mid-thought on `statement-redact` ([issue #10](https://github.com/alexellis/rigmark-quality/issues/10)). The 300-second task budget is unchanged. Each `result.json` records its protocol version and fork commit. Quality results from protocols 1 and 2 used the lower cap and the stricter `payment-recovery` check, so compare task outcomes within one protocol.
 
 ## Run
 
