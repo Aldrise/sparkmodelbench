@@ -18,8 +18,8 @@ export const clock = (v, total) => v.toFixed(total < 10 ? 2 : 1);
 // What someone wants the engine for. Each use ranks by one published measurement.
 export const USES = {
   everything: { label: "everything", note: "SparkIndex: speed, accuracy and long context together", head: "SparkIndex, out of 100", value: (e) => e.index, show: one, max: 100 },
-  code: { label: "writing code", note: "Fastest at streaming code", head: "Code, tokens per second", value: (e) => e.code, show: one, say: (e) => `Writes code at ${whole(e.code)} tokens a second` },
-  documents: { label: "long documents", note: "Fastest at reading a 32K-token prompt", head: "32K prompt, tokens read per second", value: (e) => e.read, show: whole, say: (e) => `Reads a 32K-token prompt in ${seconds(e.wait32)}` },
+  code: { field: "code", label: "writing code", note: "Fastest at streaming code", head: "Code, tokens per second", value: (e) => e.code, show: one, say: (e) => `Writes code at ${whole(e.code)} tokens a second` },
+  documents: { field: "read", label: "long documents", note: "Fastest at reading a 32K-token prompt", head: "32K prompt, tokens read per second", value: (e) => e.read, show: whole, say: (e) => `Reads a 32K-token prompt in ${seconds(e.wait32)}` },
   users: { label: "many users at once", note: "Most output across eight requests together", head: "8 requests, total tokens per second", value: (e) => e.eight, show: one, say: (e) => `Serves eight requests at ${whole(e.eight)} tokens a second combined` },
   answers: { label: "correct answers", note: "Best at tasks, long-context recall and prompt predictions", head: "Correctness and recall points, out of 41", value: (e) => e.correct, show: one, max: 41, say: (e) => `Earns ${one(e.correct)} of 41 correctness and recall points` },
 };
@@ -28,15 +28,15 @@ export const USES = {
 export const FACTS = [
   { label: "Weights", hint: "as released, or altered", value: (e) => e.weights.label, show: String, better: 0, words: true },
   { label: "SparkIndex", hint: "full score, out of 100", value: (e) => e.index, show: one, better: 1 },
-  { label: "Writes code", hint: "tokens per second", value: (e) => e.code, show: one, better: 1 },
-  { label: "Writes prose", hint: "tokens per second", value: (e) => e.prose, show: one, better: 1 },
-  { label: "Reads a 32K prompt", hint: "cold prefill", value: (e) => e.wait32, show: seconds, better: -1 },
+  { label: "Writes code", hint: "tokens per second", field: "code", value: (e) => e.code, show: one, better: 1 },
+  { label: "Writes prose", hint: "tokens per second", field: "prose", value: (e) => e.prose, show: one, better: 1 },
+  { label: "Reads a 32K prompt", hint: "cold prefill", field: "read", value: (e) => e.wait32, show: seconds, better: -1 },
   { label: "Reads it again", hint: "cached replay", value: (e) => e.again, show: seconds, better: -1 },
   { label: "Eight requests at once", hint: "total tokens per second", value: (e) => e.eight, show: one, better: 1 },
-  { label: "Four long requests", hint: "time to finish all four", value: (e) => e.four, show: seconds, better: -1 },
-  { label: "Agent tasks passed", hint: "out of 12", value: (e) => e.tasks, show: String, better: 1 },
-  { label: "Long-context lookups", hint: "correct, out of 24", value: (e) => e.lookups, show: String, better: 1 },
-  { label: "Prompt NLL vs reference", hint: "full marks at +0.015 or less", value: (e) => e.nll, show: signed, better: 0 },
+  { label: "Four long requests", hint: "time to finish all four", field: "four", value: (e) => e.four, show: seconds, better: -1 },
+  { label: "Agent tasks passed", hint: "out of 12", field: "tasks", value: (e) => e.tasks, show: String, better: 1 },
+  { label: "Long-context lookups", hint: "share correct", field: "lookups", value: (e) => (e.lookupsOf ? e.lookups / e.lookupsOf : null), show: (v, e) => `${e.lookups}/${e.lookupsOf}`, better: 1 },
+  { label: "Prompt NLL vs reference", hint: "full marks at +0.015 or less", field: "nll", value: (e) => e.nll, show: signed, better: 0 },
 ];
 
 function clockPolicy(run) {
@@ -63,7 +63,7 @@ function servedWeights(run) {
   if (run.checkpoint_use === "modified") return { unchanged: false, label: "Altered weights or math", says: "It alters the weights or how they’re computed." };
   if (run.checkpoint_use === "as_shipped" && kv !== "unknown") {
     const format = kv === "other-reduced" ? "" : kv.toUpperCase();
-    return { unchanged: false, label: `Altered: ${format || "reduced"} KV cache`, says: `It keeps the weights but compresses its KV cache${format && ` to ${format}`}.` };
+    return { unchanged: false, label: `Compressed KV cache${format && `: ${format}`}`, says: `It keeps the weights but compresses its KV cache${format && ` to ${format}`}.` };
   }
   return { unchanged: false, label: "Weights not verified", says: "It isn’t verified as serving the weights unchanged." };
 }
@@ -73,6 +73,24 @@ function fourRound(c4) {
   const round = c4?.rounds.find((r) => r.round !== "warmup" && r.wall_s === c4.median_wall_s);
   return round?.ttfts_s.length === 4 && round.ttfts_s.every(has) ? round : null;
 }
+
+// Numbers that need a footnote, by field. The page stars each one and shows its footnote with it.
+function starsFor({ quality_note, metrics: { decode, prefill, c4, quality, needles, fidelity } }) {
+  const stars = {};
+  for (const [kind, { gate_passed: passed, gate_total: of }] of Object.entries(decode || {})) {
+    if (passed < of) stars[kind] = `Only ${passed} of ${of} ${kind} replies finished with a valid answer, so this speed earns no badge.`;
+  }
+  const cold = prefill?.["32768"];
+  if (has(cold?.cold_tokens_s) && cold.cold_cache_verified === false) stars.read = "The server didn’t confirm it read the 32K prompt from scratch, so this reading speed earns no badge.";
+  if (c4?.all_complete === false) stars.four = "In the four-request test, some replies ended without a complete visible answer, so this time earns no badge.";
+  if (quality?.has_footnote) stars.tasks = quality_note;
+  if (needles?.total && needles.depths_run < needles.depths_total) stars.lookups = `Lookups ran at ${needles.depths_run} of ${needles.depths_total} prompt lengths.`;
+  if (fidelity?.supported && fidelity.long_32k_status !== "verified" && has(fidelity.short_delta_nll)) stars.nll = "NLL was measured on the short texts only.";
+  return stars;
+}
+const SPEEDS = ["code", "prose", "structured", "read", "four"];
+export const unsound = (e, field) => SPEEDS.includes(field) && Boolean(e.stars[field]); // measured, but it can't win
+export const starred = (e, field, text) => text + (e.stars[field] ? "*" : "");
 
 function toEngine(run) {
   const { decode, prefill, concurrency, c4, quality, needles, fidelity } = run.metrics;
@@ -84,7 +102,7 @@ function toEngine(run) {
   const engine = {
     id: run.id, model: run.model_family, tier: Number(run.tp_tier.match(/^tp(\d+)/)[1]),
     full: run.engine_display, variant: run.model_display, archived: run.is_current_best === false,
-    setup: [run.precision_short, device === "DGX Spark" ? "" : device, clockPolicy(run)].filter(Boolean).join(" · "),
+    setup: [run.precision_short, device === "DGX Spark" ? "" : device, clockPolicy(run), run.engine_vendor === "Enntity" ? "Made by Enntity" : ""].filter(Boolean).join(" · "),
     source: https(run.source_url) || receipts, receipts, card: https(run.card_url),
     date: run.date, package: run.package, detail: run.precision_detail, context: run.context_limit, notes: run.notes, pillars: run.composite.pillars,
     index: run.composite.total, exact: run.composite.total_exact,
@@ -95,7 +113,7 @@ function toEngine(run) {
     read: prefill?.["32768"]?.cold_tokens_s, again: prefill?.["32768"]?.replay_ttft_s,
     eight: concurrency?.["8"]?.aggregate_tokens_s, stream: concurrency?.["8"]?.stream_tokens_s, streamWait: concurrency?.["8"]?.stream_ttft_s,
     four: c4?.median_wall_s, fourRound: fourRound(c4), tasks: quality?.passed, tasksOf: quality?.total, lookups: needles?.passed, lookupsOf: needles?.total,
-    cutShort: c4?.all_complete === false,
+    ours: run.engine_vendor === "Enntity", stars: starsFor(run),
     nll: deltas.length ? Math.max(...deltas) : null,
     weights: servedWeights(run), badges: run.badges, temperature: run.fixed_temperature,
   };
@@ -132,8 +150,8 @@ function nearest(board, model, tier) {
 }
 
 function ranked(engines, use) {
-  const value = (e) => USES[use].value(e) ?? -1;
-  return [...engines].sort((a, b) => value(b) - value(a) || b.exact - a.exact);
+  const { field } = USES[use], value = (e) => USES[use].value(e) ?? -1;
+  return [...engines].sort((a, b) => unsound(a, field) - unsound(b, field) || value(b) - value(a) || b.exact - a.exact);
 }
 
 /* Links. The leaderboard view reads its own, in board.mjs. */
@@ -161,19 +179,19 @@ export function writeLink({ model, tier, use, unchanged, run, left }) {
 const LONGEST = 15; // seconds on screen before a race plays faster
 
 function firstRace(use, left, rival) {
-  const each = rival ? "Each" : "It", name = "One request";
+  const each = rival ? "Each" : "It", name = "One request", field = "code";
   const single = (wait, rate, tokens) => (e) => (e[rate] ? { total: (e[wait] || 0) + tokens / e[rate], streams: [{ arrive: 0, first: e[wait] || 0, rate: e[rate] }] } : null);
   if (use === "users") return { name: "Eight short requests", tokens: 256, run: single("streamWait", "stream", 256), note: "One of eight requests sent together, writing 256 tokens of code." };
   const tokens = use === "documents" ? 100 : 400, writes = `writes ${tokens} tokens of code.`;
-  if (use === "code") return { name, tokens, run: single(null, "code", tokens), note: `${each} ${writes}` };
-  const missing = [left, rival].find((e) => e && !has(e.wait32));
-  if (missing) return { name, tokens, run: single(null, "code", tokens), note: `${each} ${writes} Prompt reading is left out because it was not measured for ${missing.name}.` };
-  return { name, tokens, prompt: "32K", run: single("wait32", "code", tokens), note: `${each} reads a 32K-token prompt, then ${writes} Reading and writing speeds come from separate tests.` };
+  if (use === "code") return { name, field, tokens, run: single(null, "code", tokens), note: `${each} ${writes}` };
+  const missing = [left, rival].find((e) => e && (!has(e.wait32) || e.stars.read));
+  if (missing) return { name, field, tokens, run: single(null, "code", tokens), note: `${each} ${writes} Prompt reading is left out because ${has(missing.wait32) ? `${missing.name} has no verified cold read` : `it was not measured for ${missing.name}`}.` };
+  return { name, field, tokens, prompt: "32K", run: single("wait32", "code", tokens), note: `${each} reads a 32K-token prompt, then ${writes} Reading and writing speeds come from separate tests.` };
 }
 
 // Receipts give each request's first token and when the last request finished. One even pace joins them.
 const FOUR = {
-  name: "Four at once", tokens: 400, prompt: "16K",
+  name: "Four at once", field: "four", tokens: 400, prompt: "16K",
   note: "Four prompts of about 16K tokens arrive a second apart, each writing up to 400 tokens. Starts and finishes are measured, the pace between is averaged.",
   run({ fourRound: round }) {
     if (!round) return null;
@@ -192,10 +210,11 @@ function raceTitle([x, y], left, rival) {
 }
 
 function races(use, left, rival) {
-  return [firstRace(use, left, rival), FOUR].map(({ run, note, ...race }) => {
+  return [firstRace(use, left, rival), FOUR].map(({ run, note, field, ...race }) => {
+    const weak = [left, rival].filter((e) => e && unsound(e, field));
     const runs = [left, rival].filter(Boolean).map(run);
     const speed = Math.max(1, Math.ceil(Math.max(0, ...runs.map((r) => r?.total || 0)) / LONGEST));
-    return { ...race, runs, speed, title: raceTitle(runs, left, rival), note: `${note} ${speed === 1 ? "Replayed in real time." : `Replayed at ${speed}× speed.`}` };
+    return { ...race, runs, speed, title: rival && weak.length ? "No fair winner here" : raceTitle(runs, left, rival), note: `${[note, ...weak.map((e) => `${e.name}: ${e.stars[field]}`)].join(" ")} ${speed === 1 ? "Replayed in real time." : `Replayed at ${speed}× speed.`}` };
   });
 }
 
@@ -210,10 +229,10 @@ function reasonFor(use, list, tier, unchanged) {
       ? `It scores ${one(top.index)} out of 100, but it’s close: ${near === 1 ? `${next.name} is` : `${near} others are`} within a point. Pick a use above to separate them.`
       : `It scores ${one(top.index)} out of 100, ${one(top.index - next.index)} points ahead of ${next.name}.`;
   }
-  const mine = value(top), theirs = value(next);
+  const { field } = USES[use], mine = value(top), theirs = unsound(next, field) && !unsound(top, field) ? null : value(next);
   if (!has(mine)) return "No engine has been measured on this yet, so this is the highest full score.";
   const percent = has(theirs) ? Math.round((mine / theirs - 1) * 100) : null;
-  const lead = percent === null ? "the only engine measured on this"
+  const lead = percent === null ? "the only engine with a full result on this"
     : show(mine) === show(theirs) || (use !== "answers" && percent < 1) ? `level with ${next.name}`
     : use === "answers" ? `ahead of ${next.name}` : `${percent}% faster than ${next.name}`;
   const place = 1 + list.filter((e) => e.index > top.index).length;
@@ -229,7 +248,7 @@ function costOf(use, top, alt) {
   };
   const points = (a, b) => { const gap = Number(one(a)) - Number(one(b)); return gap > 0 ? `${one(gap)} points lower` : "level with the pick above"; };
   if (use === "everything") {
-    const code = has(top.code) && has(alt.code) ? `, and writes code ${slower(top.code, alt.code)}` : "";
+    const code = has(top.code) && has(alt.code) && !unsound(top, "code") && !unsound(alt, "code") ? `, and writes code ${slower(top.code, alt.code)}` : "";
     return `${alt.name} scores ${one(alt.index)}, ${points(top.index, alt.index)}${code}.`;
   }
   const { value, say } = USES[use], [a, b] = [top, alt].map(value);
@@ -242,12 +261,12 @@ function weightsFor(state, everyone, top, unchanged) {
   const says = top.weights.says, change = (next) => ({ ...state, run: null, left: null, ...next });
   if (unchanged) {
     const overall = everyone[0];
-    return { says, offer: overall === top ? "It’s the top pick either way." : `Only unchanged engines are ranked here. With altered engines included, ${overall.name} comes first.`, action: "Include altered engines", next: change({ unchanged: false }) };
+    return { says, offer: overall === top ? "It’s the top pick either way." : `Only unchanged engines are ranked here. With every engine included, ${overall.name} comes first.`, action: "Include every engine", next: change({ unchanged: false }) };
   }
   if (top.weights.unchanged) return { says, offer: "", action: "", next: null };
   const alt = everyone.find((e) => e.weights.unchanged);
   if (!alt) return { says, offer: "No engine here is verified as serving this model unchanged.", action: "", next: null };
-  return { says, offer: `Want them unchanged? ${costOf(state.use, top, alt)} It serves the ${alt.weights.what}.`, action: `Run ${alt.name} instead`, next: change({ unchanged: true, run: top.id }) };
+  return { says, offer: `Want an unchanged engine? ${costOf(state.use, top, alt)} It serves the ${alt.weights.what}.`, action: `Run ${alt.name} instead`, next: change({ unchanged: true, run: top.id }) };
 }
 
 export function cautionsFor(e) {
@@ -265,29 +284,31 @@ export const warningsFor = (e) => [e.badges.lossy && "Predictions drift", e.badg
 export const badgeWords = (e) => warningsFor(e).join(", ");
 
 export function view(board, state) {
-  const { model, tier, use } = state, { value, show, max, head, label } = USES[use];
+  const { model, tier, use } = state, { value, show, max, head, label, field } = USES[use];
   const everyone = ranked(nearest(board, model, tier).engines, use), exact = everyone.filter((e) => e.weights.unchanged);
   const unchanged = state.unchanged && exact.length > 0, list = unchanged ? exact : everyone, top = list[0];
   const chosen = (id) => { const e = board.byId.get(id); return e?.model === top.model && e.tier === top.tier ? e : null; };
   const left = chosen(state.left) || top, other = (e) => e && e !== left;
   const rival = [chosen(state.run), ...list, ...everyone].find(other) || null;
   const shown = list.map((e) => (has(value(e)) ? show(value(e)) : null));
-  const numbers = shown.map((s) => (s === null ? null : Number(s.replace(/,/g, ""))));
+  const numbers = shown.map((s, i) => (s === null || unsound(list[i], field) ? null : Number(s.replace(/,/g, ""))));
   const most = max || Math.max(...numbers);
   return {
-    top, left, rival, reason: reasonFor(use, list, tier, unchanged), weights: weightsFor(state, everyone, top, unchanged), cautions: cautionsFor(top),
+    top, left, rival, reason: reasonFor(use, list, tier, unchanged), weights: weightsFor(state, everyone, top, unchanged), cautions: [...cautionsFor(top), ...SPEEDS.filter((f) => top.stars[f]).map((f) => top.stars[f])],
+    footnotes: [left, rival].filter(Boolean).flatMap((e) => FACTS.filter((f) => e.stars[f.field]).map((f) => `* ${e.name}: ${e.stars[f.field]}`)),
     races: races(use, left, rival),
     facts: FACTS.map((f) => {
       const [a, b] = [left, rival].map((e) => (e ? f.value(e) : null));
-      const [top_, rival_] = [a, b].map((v) => (has(v) ? f.show(v) : "Not measured"));
-      const gap = has(a) && has(b) && top_ !== rival_ ? (a - b) * f.better : 0;
+      const [top_, rival_] = [a, b].map((v, i) => (has(v) ? starred([left, rival][i], f.field, f.show(v, [left, rival][i])) : "Not measured"));
+      const fair = ![left, rival].some((e) => e && unsound(e, f.field));
+      const gap = fair && has(a) && has(b) && f.show(a, left) !== f.show(b, rival) ? (a - b) * f.better : 0;
       const share = (mine, theirs) => (gap && mine >= 0 && theirs >= 0 ? Math.min(1, f.better > 0 ? mine / theirs : theirs / mine) : 1);
       const shares = f.better && has(a) && (has(b) || !rival) ? { top: share(a, b), rival: rival ? share(b, a) : 0 } : null;
       return { label: f.label, hint: f.hint, words: f.words, top: top_, rival: rival ? rival_ : "", shares, winner: gap > 0 ? "top" : gap < 0 ? "rival" : "" };
     }),
     title: list.length === 1 ? `The one ${unchanged ? "unchanged engine" : "engine tested"}` : `${unchanged ? `${list.length} unchanged` : `All ${list.length}`} engines, ranked for ${label}`, head,
     rows: list.map((engine, i) => ({
-      engine, badges: badgeWords(engine), value: shown[i] ?? "–", share: numbers[i] === null ? 0 : numbers[i] / most,
+      engine, badges: badgeWords(engine), value: shown[i] === null ? "–" : starred(engine, field, shown[i]), share: numbers[i] === null ? 0 : numbers[i] / most,
       place: numbers[i] === null || list.length === 1 ? "–" : 1 + numbers.filter((n) => n !== null && n > numbers[i]).length,
     })),
   };
@@ -306,7 +327,7 @@ export function menu(kind, board, state) {
     const entries = ranked(nearest(board, state.model, state.tier).engines, state.use);
     return [...(entries.includes(mine) ? [] : [mine]), ...entries].map((e) => {
       const pair = [e, e === theirs ? mine : theirs], [l, r] = kind === "left" ? pair : pair.reverse();
-      return option(e.name, `${has(value(e)) ? show(value(e)) : "Not measured"} · ${e.weights.label}`, e === mine, 0, { left: l === top ? null : l.id, run: r?.id ?? null });
+      return option(e.name, `${has(value(e)) ? starred(e, USES[state.use].field, show(value(e))) : "Not measured"} · ${e.weights.label}`, e === mine, 0, { left: l === top ? null : l.id, run: r?.id ?? null });
     });
   }
   const groups = [...new Set(board.groups.map((g) => g.model))].map((model) => nearest(board, model, state.tier));

@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { cautionsFor, has, one, seconds, signed, slug, sparks, warningsFor, whole } from "./picks.mjs?v=5";
+import { cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=6";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
-// part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins.
+// part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
 export const COLUMNS = [
   { key: "composite", about: "Full score: speed, accuracy and long context together", label: "SparkIndex", unit: "of 100", mark: true, value: (e) => e.exact, show: (e) => one(e.index) },
-  { key: "quality", part: "quality", about: "Agent tasks passed", label: "Tasks", unit: "passed", value: (e) => part(e.tasks, e.tasksOf), show: (e) => `${e.tasks}/${e.tasksOf}` },
-  { key: "needles", part: "fidelity", about: "Facts found in 16K to 128K of context", label: "Lookups", unit: "correct", value: (e) => part(e.lookups, e.lookupsOf), show: (e) => `${e.lookups}/${e.lookupsOf}` },
-  { key: "fidelity_nll", part: "fidelity", about: "How much harder it finds a fixed text to predict than the reference does. Full marks at +0.015 or less", label: "NLL", unit: "vs reference", lower: true, value: (e) => e.nll, show: (e) => signed(e.nll) },
-  { key: "c4_wall", part: "c4", award: "Fastest 4 at once", about: "Time to finish four 16K prompts that arrive a second apart", label: "4 at once", unit: "seconds", lower: true, mark: true, value: (e) => e.four, show: (e) => seconds(e.four) + (e.cutShort ? "*" : "") },
-  { key: "decode_code", part: "decode", award: "Fastest code", about: "Writing code for one person", label: "Code", unit: "tok/s", mark: true, bar: true, value: (e) => e.code, show: (e) => one(e.code) },
-  { key: "decode_prose", part: "decode", about: "Writing prose for one person", label: "Prose", unit: "tok/s", mark: true, bar: true, value: (e) => e.prose, show: (e) => one(e.prose) },
-  { key: "decode_structured", part: "decode", about: "Writing structured output for one person", label: "Structured", unit: "tok/s", mark: true, bar: true, value: (e) => e.structured, show: (e) => one(e.structured) },
-  { key: "prefill_32k", part: "prefill", award: "Fastest reader", about: "Reading a new 32K-token prompt", label: "Reads 32K", unit: "tok/s", mark: true, bar: true, value: (e) => e.read, show: (e) => whole(e.read) },
+  { key: "quality", field: "tasks", part: "quality", about: "Agent tasks passed", label: "Tasks", unit: "passed", value: (e) => part(e.tasks, e.tasksOf), show: (e) => `${e.tasks}/${e.tasksOf}` },
+  { key: "needles", field: "lookups", part: "fidelity", about: "Facts found in 16K to 128K of context", label: "Lookups", unit: "correct", value: (e) => part(e.lookups, e.lookupsOf), show: (e) => `${e.lookups}/${e.lookupsOf}` },
+  { key: "fidelity_nll", field: "nll", part: "fidelity", about: "How much harder it finds a fixed text to predict than the reference does. Full marks at +0.015 or less", label: "NLL", unit: "vs reference", lower: true, value: (e) => e.nll, show: (e) => signed(e.nll) },
+  { key: "c4_wall", field: "four", part: "c4", award: "Fastest 4 at once", about: "Time to finish four 16K prompts that arrive a second apart", label: "4 at once", unit: "seconds", lower: true, mark: true, value: (e) => e.four, show: (e) => seconds(e.four) },
+  { key: "decode_code", field: "code", part: "decode", award: "Fastest code", about: "Writing code for one person", label: "Code", unit: "tok/s", mark: true, bar: true, value: (e) => e.code, show: (e) => one(e.code) },
+  { key: "decode_prose", field: "prose", part: "decode", about: "Writing prose for one person", label: "Prose", unit: "tok/s", mark: true, bar: true, value: (e) => e.prose, show: (e) => one(e.prose) },
+  { key: "decode_structured", field: "structured", part: "decode", about: "Writing structured output for one person", label: "Structured", unit: "tok/s", mark: true, bar: true, value: (e) => e.structured, show: (e) => one(e.structured) },
+  { key: "prefill_32k", field: "read", part: "prefill", award: "Fastest reader", about: "Reading a new 32K-token prompt", label: "Reads 32K", unit: "tok/s", mark: true, bar: true, value: (e) => e.read, show: (e) => whole(e.read) },
   { key: "replay_32k", part: "prefill", about: "Wait for the first token when the same 32K prompt is sent again", label: "Replay", unit: "seconds", lower: true, mark: true, value: (e) => e.again, show: (e) => seconds(e.again) },
   { key: "c8_agg", part: "concurrency", award: "Fastest 8 at once", about: "Eight short requests together, combined", label: "8 at once", unit: "total tok/s", mark: true, bar: true, value: (e) => e.eight, show: (e) => one(e.eight) },
 ];
@@ -86,13 +86,12 @@ function sorted(engines, { sort, reverse }) {
 // Medals, badges and marks compare every ranked engine in the table, so a filter never hands one to somebody else.
 function toSection({ model, tier, engines: ranked }, engines, state) {
   const contested = ranked.length > 1, unchanged = ranked.filter((e) => e.weights.unchanged);
-  const best = COLUMNS.map((c) => { const all = ranked.map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
-  const leads = (e, i) => !e.archived && has(best[i]) && COLUMNS[i].value(e) === best[i];
+  const best = COLUMNS.map((c) => { const all = ranked.filter((e) => !unsound(e, c.field)).map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
+  const leads = (e, i) => !e.archived && !unsound(e, COLUMNS[i].field) && has(best[i]) && COLUMNS[i].value(e) === best[i];
   const awards = (e) => (e.archived ? [] : [
-    unchanged.length < ranked.length && e.weights.unchanged && e.exact === Math.max(...unchanged.map((x) => x.exact)) && { label: "Best unchanged", about: "Highest score here with its weights unchanged" },
+    unchanged.length < ranked.length && e.weights.unchanged && e.exact === Math.max(...unchanged.map((x) => x.exact)) && { label: "Best unchanged", about: "Highest score here among engines that serve their checkpoint exactly as published" },
     e.tasksOf > 0 && e.tasks === e.tasksOf && { label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
-    // A time with replies cut short stays marked, but wins no badge.
-    ...COLUMNS.map((c, i) => c.award && leads(e, i) && !(c.key === "c4_wall" && e.cutShort) && { label: c.award, about: `${c.about}. ${c.show(e)}, the best of ${ranked.length} engines here`, part: c.part }),
+    ...COLUMNS.map((c, i) => c.award && leads(e, i) && { label: c.award, about: `${c.about}. ${c.show(e)}, the best full result here`, part: c.part }),
   ].filter(Boolean));
   return {
     model, tier, state: { ...state, model, tier, run: null },
@@ -104,7 +103,7 @@ function toSection({ model, tier, engines: ranked }, engines, state) {
         cells: COLUMNS.map((c, i) => {
           const value = c.value(engine);
           if (!has(value)) return { text: "–", best: false };
-          return { text: c.show(engine), best: Boolean(c.mark) && leads(engine, i), ...(c.bar && { share: Math.min(1, value / (best[i] ?? value)) }) };
+          return { text: starred(engine, c.field, c.show(engine)), star: engine.stars[c.field], best: Boolean(c.mark) && leads(engine, i), ...(c.bar && { share: Math.min(1, value / (best[i] ?? value)) }) };
         }),
       };
     }),
@@ -137,7 +136,7 @@ export function details(board, e) {
   return {
     points: partsOf(e),
     setup: [e.full, e.variant === e.model ? "" : e.variant, e.setup, e.context ? `${whole(e.context)} token context` : ""].filter(Boolean),
-    cautions: [...cautionsFor(e), ...(e.cutShort ? ["* In the four-request test, some replies ended without a complete visible answer."] : [])],
+    cautions: [...cautionsFor(e), ...COLUMNS.filter((c) => e.stars[c.field]).map((c) => `* ${e.stars[c.field]}`)],
     notes: [e.detail, e.notes].filter(Boolean),
     versions: versions.length > 1 ? versions.sort((a, b) => Boolean(a.archived) - Boolean(b.archived) || b.date.localeCompare(a.date)).map((v) => ({ id: v.id, date: v.date, name: v.full, score: one(v.index), current: !v.archived })) : [],
   };

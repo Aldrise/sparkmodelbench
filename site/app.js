@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=5";
-import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=3";
-import { drawWall } from "./wall.mjs?v=2";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=6";
+import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=4";
+import { drawWall } from "./wall.mjs?v=3";
 
 const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
 const $ = (id) => document.getElementById(id);
@@ -220,14 +220,15 @@ function drawTable({ model, tier, state: own, rows }, alone) {
     const open = e.id === state.run;
     return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place}</td>
       <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong>${note && ` <small>${esc(note)}</small>`}
-        <span class="chips">${awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)).join("")}${e.weights.unchanged ? chip("", "check", e.weights.label) : `<small>${esc(e.weights.label)}</small>`}${warnings.map((w) => chip("warn", "alert", w)).join("")}</span></button></th>
-      ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
+        <span class="chips">${e.ours ? '<b class="chip">Made by Enntity</b>' : ""}${awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)).join("")}${e.weights.unchanged ? chip("", "check", e.weights.label) : `<small>${esc(e.weights.label)}</small>`}${warnings.map((w) => chip("warn", "alert", w)).join("")}</span></button></th>
+      ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
   }).join("");
   return `<section>
     <div class="list-head"><h2><a data-key="${id}" href="${esc(writeBoard(own))}">${esc(model)}</a></h2><span class="quiet">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}</span>
       <a href="${esc(writeLink({ model, tier, use: "everything", unchanged: state.unchanged }))}">Compare and race</a></div>
     <table class="board"><thead><tr><th scope="col">Place</th>${head("engine", "Engine")}${COLUMNS.map((c) => head(c.key, c.label, c.unit, c.about, c.part)).join("")}</tr></thead><tbody>${body}</tbody></table>
     ${alone || rows.length <= TABLE_LIMIT ? "" : `<button type="button" class="secondary" data-key="${id} more" data-more="${id}" aria-expanded="${every}">${every ? `Show ${TABLE_LIMIT}` : `Show all ${rows.length}`}</button>`}
+    ${/\*<\/b>/.test(body) ? '<p class="quiet legend">* Open the engine for the footnote.</p>' : ""}
   </section>`;
 }
 
@@ -257,7 +258,7 @@ function drawBoard() {
   $("models").innerHTML = models.map(tab).join("");
   $("modelSelect").innerHTML = models.map((m) => option(`${m.label} (${m.count})`, m.state, m.current)).join("");
   $("sortSelect").innerHTML = COLUMNS.map((c) => option(c.label, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
-  $("toggles").innerHTML = toggle("Unchanged weights only", state.unchanged, { ...state, unchanged: !state.unchanged })
+  $("toggles").innerHTML = toggle("Unchanged only", state.unchanged, { ...state, unchanged: !state.unchanged })
     + (older.count ? toggle(`Older versions (${older.count})`, state.older, older.state) : "");
   $("tables").innerHTML = sections.map((s) => drawTable(s, sections.length === 1)).join("")
     || `<section><p>Nothing matches. <a href="${esc(writeBoard({ ...state, q: "", unchanged: false, run: null }))}">Clear the search and filters</a></p></section>`;
@@ -313,6 +314,7 @@ function drawPick() {
     const cell = (who) => `<td class="${f.words ? "words" : f.winner === who ? "won" : f.winner ? "lost" : ""}">${esc(f[who])}${f.shares ? `<i class="meter" style="width: ${f.shares[who] * 100}%"></i>` : ""}</td>`;
     return `<tr><th scope="row">${esc(f.label)}<small>${esc(f.hint)}</small></th>${cell("top")}${cell("rival")}</tr>`;
   }).join("");
+  $("footnotes").innerHTML = now.footnotes.map((f) => `<p>${esc(f)}</p>`).join("");
   $("listTitle").textContent = now.title;
   drawRanking();
   document.title = `${top.name} for ${state.model} · SparkModelBench`;

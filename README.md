@@ -70,17 +70,19 @@ The interactive leaderboard at [enntity.github.io/sparkmodelbench](https://ennti
 
 SparkIndex places are set within each model family and hardware tier. Each package competes with its best run. Equal scores share a place, so a tie for second gives both runs second place and the next run ranks fourth.
 
-**Leaderboard**, where the page opens, shows every engine, in one table per model and hardware tier. Choose a tier or model, sort by any column, search, limit it to unchanged weights, or include older versions. None of these change a place, a medal or a badge. Select a row for its score breakdown, setup, receipts and earlier versions. Links open the leaderboard by model, tier and run: `?model=Qwen3.8-Flash-Next`, `?tier=tp2-256gb`, `?run=<slug>`. A run link also opens archived runs. Links shared from earlier versions of the page still work.
+**Leaderboard**, where the page opens, shows every engine, in one table per model and hardware tier. Choose a tier or model, sort by any column, search, limit it to unchanged engines, or include older versions. None of these change a place, a medal or a badge. Select a row for its score breakdown, setup, receipts and earlier versions. Links open the leaderboard by model, tier and run: `?model=Qwen3.8-Flash-Next`, `?tier=tp2-256gb`, `?run=<slug>`. A run link also opens archived runs. Links shared from earlier versions of the page still work.
 
-**Pick an engine** (`?view=pick`) asks how many Sparks you have, which model you want to run and what for, then names one engine. Choosing a use, such as writing code, ranks the same engines by that one measurement instead and says where the pick places overall.
+**Pick an engine** (`?view=pick`) asks how many Sparks you have, which model you want to run and what for, then names one engine. Choosing a use, such as writing code, ranks the same engines by that one measurement instead and says where the pick places overall. An engine whose code replies did not all finish, or whose cold read could not be verified, ranks after the others for that use.
 
 Gold, silver and bronze mark SparkIndex places 1, 2 and 3 in a table with at least two engines. Ties share a medal. Badges add no points and compare every ranked engine in the table:
 
 | Badge | Who gets it |
 |---|---|
-| **Fastest code**, **Fastest reader**, **Fastest 4 at once**, **Fastest 8 at once** | The best code decode speed, cold 32K prefill speed, staggered C4 time and eight-request throughput, where at least two engines were measured. A C4 time with replies cut short wins no badge. |
+| **Fastest code**, **Fastest reader**, **Fastest 4 at once**, **Fastest 8 at once** | The best code decode speed, cold 32K prefill speed, staggered C4 time and eight-request throughput, where at least two engines have a sound result. Speeds measured on unfinished replies and cold reads that could not be verified win no badge. |
 | **Best unchanged** | The highest SparkIndex among engines that serve their weights unchanged, where the table also has engines that don't. |
 | **Every task passed** | Any engine that passed every agent task. |
+
+A star marks a number that needs a footnote: regraded tasks, lookups or NLL that skipped a length, unfinished replies, or a cold read that could not be verified. Open the engine to read it. Engines made by Enntity, which runs this benchmark, say so.
 
 Colors follow the six parts of the score, in the bar under each SparkIndex and in the columns. `python3 docs/assets/make_cards.py` photographs the leaderboard for the social preview image.
 
@@ -94,7 +96,8 @@ Every engine shows one line about its weights, answering two questions: whose we
 |---|---|
 | **Original weights, unchanged** | The engine runs the model's own release exactly as published, with a full-precision KV cache. |
 | **nvidia FP4-Local quant, unchanged** | The same, for a quant someone else published. The name comes from the checkpoint in the receipt. This says nothing about the quality of that quant or its answers. |
-| **Altered** | The engine converts the weights, uses reduced-precision math, or compresses the KV cache. If only the KV cache changed, the label says so. |
+| **Altered weights or math** | The engine converts the weights or uses reduced-precision math. |
+| **Compressed KV cache: FP8** | The engine keeps the weights as published and compresses the KV cache, here to FP8. |
 | **Weights not verified** | We could not confirm how the engine treats the checkpoint. |
 | **Predictions drift** | The largest increase in prompt NLL is above +0.015 nats per token. In the data this is `lossy`: yellow up to +0.050, red above it. |
 | **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. The run's receipts show what is missing. |

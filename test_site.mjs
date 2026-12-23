@@ -249,7 +249,7 @@ test("one plain line says whose weights an engine runs, and whether it changes t
   assert.equal(label(quant("unsloth/M-1-GGUF (UD-Q4_K_XL MTP)")), "unsloth UD-Q4_K_XL quant, unchanged");
   assert.equal(label(quant("bartowski/M-1-GGUF (M-1-Q4_K_M, text)")), "bartowski Q4_K_M quant, unchanged");
   assert.equal(label(quant("a local folder")), "Quantized weights, unchanged");
-  assert.equal(label({ checkpoint_use: "as_shipped", precision: { target: "native", kv: "fp8" } }), "Altered: FP8 KV cache");
+  assert.equal(label({ checkpoint_use: "as_shipped", precision: { target: "native", kv: "fp8" } }), "Compressed KV cache: FP8");
   assert.equal(label({}), "Altered weights or math");
   assert.equal(label({ checkpoint_use: "unknown" }), "Weights not verified");
 });
@@ -421,7 +421,60 @@ test("award badges name the ranked engine that leads, and filters never hand the
   assert.deepEqual(prizes(small(a, b, c), { unchanged: true }), { B: ["silver", "Best unchanged", "Fastest code", "Fastest reader"], C: ["bronze"] });
   const cut = over(a, { c4: { ...four(20, 1, 1, 1, 1), all_complete: false } });
   assert.ok(Object.values(prizes(small(cut, b, c))).every((won) => !won.includes("Fastest 4 at once")), "replies that were cut short win nothing");
+  const d = over(scored("D", 60, 60), {}), wild = over(scored("Wild", 95, 0), { decode: { code: { tokens_s: 900, gate_passed: 1, gate_total: 5 } }, prefill: { 32768: { cold_ttft_s: 1, cold_tokens_s: 99999, cold_cache_verified: false } } });
+  const won = prizes(small(wild, b, c, d));
+  assert.deepEqual(won.Wild, ["gold", "Every task passed"], "unfinished code and unverified cold reads win nothing");
+  assert.ok(won.B.includes("Fastest code") && won.B.includes("Fastest reader"), "the best sound result wins instead");
   assert.deepEqual(prizes(small(b, c)).B, ["gold", "Fastest code"], "no badge without somebody to beat");
+});
+
+/* Numbers that need a footnote */
+
+const gated = (id, total, code, passed) => { const r = scored(id, total, code); r.metrics.decode.code = { tokens_s: code, gate_passed: passed, gate_total: 5 }; return r; };
+
+test("the fastest code only counts if the replies finished", () => {
+  const v = at(small(gated("Wild", 70, 900, 1), gated("Sound", 80, 100, 5), gated("Slow", 90, 50, 5)), { use: "code" });
+  assert.deepEqual(v.rows.map((r) => [r.engine.name, r.place, r.value]), [["Sound", 1, "100.0"], ["Slow", 2, "50.0"], ["Wild", "–", "900.0*"]]);
+  assert.ok(v.rows.every((r) => r.share <= 1));
+  const raced = at(small(gated("Wild", 70, 900, 1), gated("Sound", 80, 100, 5)), { use: "code" });
+  assert.equal(raced.top.name, "Sound");
+  assert.match(raced.reason, /only engine with a full result on this/);
+  assert.equal(raced.facts.find((f) => f.label === "Writes code").winner, "", "an unfinished result beats nobody");
+  assert.doesNotMatch(raced.races[0].title, /sooner/);
+  assert.match(raced.races[0].note, /Wild: Only 1 of 5 code replies finished/);
+  assert.match(raced.footnotes.join(), /Wild: Only 1 of 5 code replies finished/);
+  assert.match(at(small(gated("Wild", 70, 900, 1))).cautions.join(), /Only 1 of 5 code replies finished/);
+});
+
+test("a cold read that could not be verified is starred, left out of the race and never the pick", () => {
+  const r = scored("Warm", 90, 100), ok = scored("Cold", 80, 100);
+  r.metrics = { ...r.metrics, prefill: { 32768: { cold_ttft_s: 0.1, cold_tokens_s: 300000, cold_cache_verified: false } } };
+  assert.equal(at(small(r, ok), { use: "documents" }).top.name, "Cold");
+  assert.match(at(small(r, ok)).races[0].note, /Prompt reading is left out because Warm has no verified cold read/);
+});
+
+test("nothing starred on the real board is a badge winner or the pick for its use", () => {
+  const fields = { code: "code", documents: "read" };
+  for (const { model, tier, engines } of board.groups) for (const use in fields) {
+    const v = view(board, { model, tier, use, unchanged: false, run: null, left: null });
+    if (engines.some((e) => e[fields[use]] && !e.stars[fields[use]])) assert.equal(v.top.stars[fields[use]], undefined, `${model}/${tier}/${use}`);
+  }
+  for (const { rows } of table().sections) for (const { engine, awards } of rows) for (const c of COLUMNS) if (engine.stars[c.field] && c.award) assert.ok(!awards.some((a) => a.label === c.award), engine.id);
+});
+
+test("every caveat the old page showed beside a number is starred and explained", () => {
+  for (const r of data.runs) {
+    const { metrics: { quality, needles, fidelity, c4 } } = r, e = board.byId.get(r.id), said = details(board, e).cautions.join("\n");
+    const caveats = { tasks: quality.has_footnote, lookups: needles?.total && needles.depths_run < needles.depths_total, nll: fidelity?.supported && fidelity.long_32k_status !== "verified" && e.nll !== null, four: c4?.all_complete === false };
+    for (const [field, on] of Object.entries(caveats)) assert.equal(Boolean(e.stars[field]), Boolean(on), `${r.id} ${field}`);
+    for (const star of Object.values(e.stars)) assert.ok(said.includes(star), r.id);
+    if (quality.has_footnote) assert.ok(said.includes(r.quality_note), r.id);
+  }
+  for (const { rows } of table("?history=1").sections) for (const { engine, cells } of rows) COLUMNS.forEach((c, i) => assert.equal(cells[i].text.endsWith("*"), Boolean(engine.stars[c.field]), `${engine.id} ${c.key}`));
+});
+
+test("Enntity's own engines say so", () => {
+  for (const r of data.runs) assert.equal(/Made by Enntity/.test(board.byId.get(r.id).setup), r.engine_vendor === "Enntity", r.id);
 });
 
 test("search needs every word and looks at engines, models, weights and setup", () => {

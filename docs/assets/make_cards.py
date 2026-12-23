@@ -791,6 +791,7 @@ body { zoom: 1.3; overflow: hidden; }
 #board section { padding: 14px 18px 0; }
 section::before { mask: none; }
 .board .row > * { padding-block: 7px; }
+.row:nth-child(n+4), .legend, .scoring, footer { display: none; }
 .board :is(th, td):is(:nth-child(5), :nth-child(6), :nth-child(9), :nth-child(10), :nth-child(12)) { display: none; }
 """
 
