@@ -782,7 +782,7 @@ def screenshot(chrome, url, out_path, width, height):
 # The social preview is the leaderboard itself: this table, with fewer columns and larger type.
 PHOTO = "?view=leaderboard&model=DeepSeek-V4.1-Flash&tier=tp4"
 PHOTO_CSS = """
-body { zoom: 1.3; overflow: hidden; }
+body { zoom: 1.4; overflow: hidden; }
 .page { padding: 0 14px; }
 .topbar { padding: 11px 6px; }
 .topbar::after { content: "enntity.github.io/sparkmodelbench"; color: var(--left); font-weight: 600; }
@@ -790,7 +790,7 @@ body { zoom: 1.3; overflow: hidden; }
 .views, .nav, .icon, .filters, .list-head a[href*="tier=tp"]:not([data-key]) { display: none; }
 #board section { padding: 14px 18px 0; }
 section::before { mask: none; }
-.board .row > * { padding-block: 7px; }
+.board .row > * { padding-block: 9px; }
 .row:nth-child(n+4), .legend, .scoring, footer { display: none; }
 .board :is(th, td):is(:nth-child(5), :nth-child(6), :nth-child(9), :nth-child(10), :nth-child(12)) { display: none; }
 """
