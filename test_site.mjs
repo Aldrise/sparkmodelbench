@@ -473,6 +473,11 @@ test("every caveat the old page showed beside a number is starred and explained"
   for (const { rows } of table("?history=1").sections) for (const { engine, cells } of rows) COLUMNS.forEach((c, i) => assert.equal(cells[i].text.endsWith("*"), Boolean(engine.stars[c.field]), `${engine.id} ${c.key}`));
 });
 
+test("every row says how its GPU clock was set, when the run disclosed it", () => {
+  for (const r of data.runs) assert.equal(board.byId.get(r.id).clock, r.gpu_clock_limit_mhz ? `${r.gpu_clock_limit_mhz.toLocaleString("en-US")} MHz cap` : r.gpu_clock_capped === false ? "uncapped GPU clock" : "", r.id);
+  assert.match(readFileSync(new URL("./site/app.js", import.meta.url), "utf8"), /e\.clock/);
+});
+
 test("Enntity's own engines say so", () => {
   for (const r of data.runs) assert.equal(/Made by Enntity/.test(board.byId.get(r.id).setup), r.engine_vendor === "Enntity", r.id);
 });
