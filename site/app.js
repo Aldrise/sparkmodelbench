@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=3";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=4";
+import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=1";
 import { drawWall } from "./wall.mjs?v=1";
 
-const ROW_LIMIT = 8, TICKS = 72;
+const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
 let board, state, now;
-let showAll = false, showDetail = false;
+let showAll = false, onBoard = false;
+const expanded = new Set(); // tables showing every row
+const last = { toPick: "?", toBoard: "?view=leaderboard" }; // so switching views returns to where you were
 
 /* The question */
 
@@ -30,7 +33,7 @@ function openMenu(pick) {
     if (!chosen) return;
     closeMenu();
     showAll = false;
-    go(options[chosen.dataset.option].state);
+    go(writeLink(options[chosen.dataset.option].state));
     document.querySelector(`[data-menu="${pick.dataset.menu}"]`).focus({ preventScroll: true });
   };
   pick.setAttribute("aria-expanded", "true");
@@ -192,7 +195,82 @@ function play(which, both) {
   if (inView) start();
 }
 
-/* The page */
+// Leaving the race stops it. Coming back starts it again.
+function stop() {
+  cancelAnimationFrame(frame);
+  clearTimeout(next);
+  start = raced = null;
+}
+
+/* The leaderboard view */
+
+function drawTable({ model, tier, state: own, rows }, alone) {
+  const key = `${model}/${tier}`, sort = COLUMNS.find((c) => c.key === state.sort) || COLUMNS[0];
+  if (rows.findIndex((r) => r.engine.id === state.run) >= TABLE_LIMIT) expanded.add(key);
+  const every = alone || expanded.has(key), id = esc(key);
+  const head = (name, label, unit = "", about = "") => {
+    const on = state.sort === name, down = on && (COLUMNS.find((c) => c.key === name)?.lower || name === "engine") === state.reverse;
+    return `<th scope="col"${on ? ` aria-sort="${down ? "descending" : "ascending"}"` : ""}><button type="button" title="${about}" data-key="${id} ${name}" data-go="${esc(writeBoard({ ...state, sort: name, reverse: on && !state.reverse }))}">${label}<small>${unit}</small></button></th>`;
+  };
+  const body = (every ? rows : rows.slice(0, TABLE_LIMIT)).map(({ engine: e, place, note, cells }) => {
+    const open = e.id === state.run;
+    return `<tr class="row${place === 1 ? " top" : ""}${open ? " opened" : ""}"><td class="place">${place}</td>
+      <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name)}</strong>
+        <small><b${e.weights.unchanged ? ' class="unchanged"' : ""}>${esc(e.weights.label)}</b>${note && ` · ${esc(note)}`}</small></button></th>
+      ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}">${c.text}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
+  }).join("");
+  return `<section>
+    <div class="list-head"><h2><a data-key="${id}" href="${esc(writeBoard(own))}">${esc(model)}</a></h2><span class="quiet">${sparks(tier)}</span>
+      <a href="${esc(writeLink({ model, tier, use: "everything", unchanged: state.unchanged }))}">Compare and race</a></div>
+    <table class="board"><thead><tr><th scope="col">Place</th>${head("engine", "Engine")}${COLUMNS.map((c) => head(c.key, c.label, c.unit, c.about)).join("")}</tr></thead><tbody>${body}</tbody></table>
+    ${alone || rows.length <= TABLE_LIMIT ? "" : `<button type="button" class="secondary" data-key="${id} more" data-more="${id}" aria-expanded="${every}">${every ? `Show ${TABLE_LIMIT}` : `Show all ${rows.length}`}</button>`}
+  </section>`;
+}
+
+function drawDetails(e, cells) {
+  const d = details(board, e), out = (href, label) => (href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${label}</a>` : "");
+  return `<tr class="details"><td colspan="${COLUMNS.length + 2}"><div>
+    <dl class="figures">${COLUMNS.map((c, i) => `<div><dt>${c.label} <small>${c.unit}</small></dt><dd${cells[i].best ? ' class="best"' : ""}>${cells[i].text}</dd></div>`).join("")}</dl>
+    <dl class="points">${d.points.map((p) => `<div style="--share: ${p.share * 100}%"><dt>${p.label} <small>of ${p.max}</small></dt><dd>${p.points}</dd></div>`).join("")}</dl>
+    <div>
+      ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
+      <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
+      <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a>${out(e.source, "Get it")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
+      <details><summary>Notes from the run</summary>${d.notes.map((n) => `<p>${esc(n)}</p>`).join("")}</details>
+      ${d.versions.length ? `<h3>Versions tested</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, older: state.older || !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked" : ""}</span></li>`).join("")}</ul>` : ""}
+    </div></div></td></tr>`;
+}
+
+function drawBoard() {
+  const { tiers, models, older, sections } = boardView(board, state);
+  const tab = (t) => `<a data-key="${esc(t.label)}" href="${esc(writeBoard(t.state))}"${t.current ? ' aria-current="true"' : ""}>${esc(t.label)} <small>${t.count}</small></a>`;
+  const toggle = (label, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label}</button>`;
+  const option = (label, to, current) => `<option value="${esc(writeBoard(to))}"${current ? " selected" : ""}>${esc(label)}</option>`;
+  const n = sections.reduce((sum, s) => sum + s.rows.length, 0);
+  $("found").textContent = `${n} ${n === 1 ? "engine" : "engines"}, ranked within each model`;
+  if (document.activeElement !== $("search")) $("search").value = state.q;
+  $("tiers").innerHTML = tiers.map(tab).join("");
+  $("models").innerHTML = models.map(tab).join("");
+  $("modelSelect").innerHTML = models.map((m) => option(`${m.label} (${m.count})`, m.state, m.current)).join("");
+  $("sortSelect").innerHTML = COLUMNS.map((c) => option(c.label, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
+  $("toggles").innerHTML = toggle("Unchanged weights only", state.unchanged, { ...state, unchanged: !state.unchanged })
+    + (older.count ? toggle(`Older versions (${older.count})`, state.older, older.state) : "");
+  $("tables").innerHTML = sections.map((s) => drawTable(s, sections.length === 1)).join("")
+    || `<section><p>Nothing matches. <a href="${esc(writeBoard({ ...state, q: "", unchanged: false, run: null }))}">Clear the search and filters</a></p></section>`;
+  document.title = `${state.model || "Leaderboard"} · SparkModelBench`;
+}
+
+// Redrawing replaces every control. This keeps the one just used focused, and in the same place on screen.
+function hold(control, byKey, change) {
+  const { key } = control.dataset, { top } = control.getBoundingClientRect();
+  change();
+  const same = key && document.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  if (!same) return;
+  same.focus({ preventScroll: true, focusVisible: byKey });
+  scrollBy({ top: same.getBoundingClientRect().top - top, behavior: "instant" });
+}
+
+/* The pick view */
 
 function drawRanking() {
   const rows = showAll ? now.rows : now.rows.slice(0, ROW_LIMIT), solo = now.rows.length === 1;
@@ -201,21 +279,18 @@ function drawRanking() {
     return `<button type="button" data-run="${esc(e.id)}" aria-label="${esc(label)}"><strong>${esc(e.name)}</strong>${more}</button>`;
   };
   const role = (e) => (e === now.top ? (solo ? "Only entry" : "Top pick") : e === now.left || e === now.rival ? "Racing" : "Race it");
-  const heads = showDetail ? ["Place", "Engine", ...now.facts.filter((f) => !f.words).map((f) => f.label)] : ["Place", "Engine", now.head];
-  $("ranking").className = showDetail ? "full" : "simple";
-  $("ranking").innerHTML = `<thead><tr>${heads.map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => {
-    const cells = showDetail ? r.cells.map((c) => `<td>${esc(c)}</td>`).join("")
-      : `<td><div class="score"><b>${esc(r.value)}</b><span class="bar"><i style="width:${r.share * 100}%"></i></span><span class="quiet">${role(r.engine)}</span></div></td>`;
-    const setup = `<small><b${r.engine.weights.unchanged ? ' class="unchanged"' : ""}>${esc(r.engine.weights.label)}</b> ${showDetail ? "" : esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
-    return `<tr${r.engine === now.top ? ' class="top"' : ""}><td class="place">${r.place}</td><th scope="row">${button(r, setup)}</th>${cells}</tr>`;
+  $("ranking").innerHTML = `<thead><tr>${["Place", "Engine", now.head].map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => {
+    const cell = `<td><div class="score"><b>${esc(r.value)}</b><span class="bar"><i style="width:${r.share * 100}%"></i></span><span class="quiet">${role(r.engine)}</span></div></td>`;
+    const setup = `<small><b${r.engine.weights.unchanged ? ' class="unchanged"' : ""}>${esc(r.engine.weights.label)}</b> ${esc([r.badges, r.engine.setup].filter(Boolean).join(". "))}</small>`;
+    return `<tr${r.engine === now.top ? ' class="top"' : ""}><td class="place">${r.place}</td><th scope="row">${button(r, setup)}</th>${cell}</tr>`;
   }).join("")}</tbody>`;
-  $("detail").textContent = showDetail ? "Show the simple ranking" : "Show every measurement";
+  $("full").href = writeBoard({ ...state, sort: "composite", run: null });
   $("more").hidden = now.rows.length <= ROW_LIMIT;
   $("more").textContent = showAll ? `Show the top ${ROW_LIMIT}` : `Show all ${now.rows.length}`;
   $("listHint").hidden = solo;
 }
 
-function draw() {
+function drawPick() {
   now = view(board, state);
   const { top, left, rival } = now;
   const labels = { sparks: sparks(state.tier), model: state.model, use: USES[state.use].label };
@@ -245,16 +320,26 @@ function draw() {
   play(0, true);
 }
 
-function go(next) {
-  state = next;
-  history.pushState(null, "", writeLink(state));
-  draw();
+// The address holds all the state, so every view can be shared and Back always works.
+function go(link) {
+  const was = onBoard;
+  history.pushState(null, "", link);
+  follow();
+  if (onBoard !== was) scrollTo(0, 0);
 }
 
 function follow() {
   closeMenu();
-  state = readLink(location.search, board);
-  draw();
+  onBoard = opensBoard(location.search);
+  state = (onBoard ? readBoard : readLink)(location.search, board);
+  last[onBoard ? "toBoard" : "toPick"] = onBoard ? writeBoard(state) : writeLink(state);
+  for (const id in last) {
+    $(id).href = last[id];
+    $(id).ariaCurrent = (id === "toBoard") === onBoard ? "page" : null;
+  }
+  $("board").hidden = !onBoard;
+  $("pick").hidden = onBoard;
+  if (onBoard) { stop(); drawBoard(); } else drawPick();
 }
 
 function listen() {
@@ -262,6 +347,23 @@ function listen() {
     const pick = e.target.closest("[data-menu]");
     if (pick && pick !== opened()) openMenu(pick);
     else if (pick || !e.target.closest("#menu")) closeMenu();
+
+    // Links and buttons that lead to another view of the page. Opening one in a new tab is left to the browser.
+    const to = e.target.closest("a, button") || e.target.closest(".row")?.querySelector("button"), link = to?.dataset.go || to?.getAttribute("href");
+    if (!link?.startsWith("?") || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    hold(to, !e.detail, () => go(link));
+  });
+  $("search").addEventListener("input", () => {
+    history.replaceState(null, "", writeBoard({ ...state, q: $("search").value.trim(), run: null }));
+    follow();
+  });
+  for (const id of ["modelSelect", "sortSelect"]) $(id).addEventListener("change", (e) => go(e.target.value));
+  $("tables").addEventListener("click", (e) => {
+    const more = e.target.closest("[data-more]"), key = more?.dataset.more;
+    if (!key) return;
+    if (!expanded.delete(key)) expanded.add(key);
+    hold(more, !e.detail, drawBoard);
   });
   $("main").addEventListener("keydown", menuKeys);
   $("main").addEventListener("focusout", (e) => { if (e.relatedTarget && !e.relatedTarget.closest("[data-menu], #menu")) closeMenu(); });
@@ -273,14 +375,13 @@ function listen() {
     $("heats").children[chosen].focus();
   });
   new IntersectionObserver(([e]) => { inView = e.isIntersecting; if (inView) start?.(); }, { threshold: 0.4 }).observe($("wall"));
-  new ResizeObserver(() => drawMoment(moment)).observe($("wall"));
-  $("swap").addEventListener("click", () => { showAll = false; go(now.weights.next); });
+  new ResizeObserver(() => { if (!onBoard) drawMoment(moment); }).observe($("wall"));
+  $("swap").addEventListener("click", () => { showAll = false; go(writeLink(now.weights.next)); });
   $("more").addEventListener("click", () => { showAll = !showAll; drawRanking(); });
-  $("detail").addEventListener("click", () => { showDetail = !showDetail; drawRanking(); });
   $("ranking").addEventListener("click", (e) => {
     const id = e.target.closest("[data-run]")?.dataset.run;
     if (!id) return;
-    if (id !== now.left.id) go({ ...state, run: id });
+    if (id !== now.left.id) go(writeLink({ ...state, run: id }));
     $("compare").scrollIntoView({ behavior: still.matches ? "auto" : "smooth" });
   });
   $("copy").addEventListener("click", async () => {
@@ -312,6 +413,7 @@ try {
   $("main").hidden = false;
   $("status").hidden = true;
   follow();
+  document.querySelector(".opened")?.scrollIntoView({ block: "center" });
 } catch (error) {
   $("status").textContent = `The results didn’t load (${error.message}). Reload the page to try again.`;
 }

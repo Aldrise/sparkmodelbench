@@ -3,13 +3,13 @@
 
 export const REPO = "https://github.com/Enntity/sparkmodelbench";
 
-const has = (v) => v !== null && v !== undefined;
+export const has = (v) => v !== null && v !== undefined;
 const fixed = (digits) => (v) => v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-const one = fixed(1);
-const whole = fixed(0);
-const seconds = (v) => fixed(v < 1 ? 2 : 1)(v) + " s";
-const signed = (v) => (Math.abs(v) < 0.0005 ? "" : v > 0 ? "+" : "−") + Math.abs(v).toFixed(3);
-const slug = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+export const one = fixed(1);
+export const whole = fixed(0);
+export const seconds = (v) => fixed(v < 1 ? 2 : 1)(v) + " s";
+export const signed = (v) => (Math.abs(v) < 0.0005 ? "" : v > 0 ? "+" : "−") + Math.abs(v).toFixed(3);
+export const slug = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 export const sparks = (n) => count(n, "Spark");
 // Replay times. Two decimals under ten seconds, so a close race still shows a gap.
@@ -23,7 +23,6 @@ export const USES = {
   users: { label: "many users at once", note: "Most output across eight requests together", head: "8 requests, total tokens per second", value: (e) => e.eight, show: one, say: (e) => `Serves eight requests at ${whole(e.eight)} tokens a second combined` },
   answers: { label: "correct answers", note: "Best at tasks, long-context recall and prompt predictions", head: "Correctness and recall points, out of 41", value: (e) => e.correct, show: one, max: 41, say: (e) => `Earns ${one(e.correct)} of 41 correctness and recall points` },
 };
-const OLD_SORTS = { decode_code: "code", prefill_32k: "documents", c8_agg: "users", quality: "answers" };
 
 // better: 1 when higher wins, -1 when lower wins, 0 when neither does.
 export const FACTS = [
@@ -80,23 +79,28 @@ function toEngine(run) {
   const s = run.composite.subscores;
   const deltas = [fidelity?.short_delta_nll, fidelity?.long_32k_delta_nll].filter(has);
   const receipts = `${REPO}/tree/main/leaderboard/runs/${encodeURIComponent(run.id)}`;
+  const https = (url) => (url?.startsWith("https://") ? url : null);
   const device = run.hardware_group.replace(/^\d+\s*[×x]\s*/i, "");
-  return {
+  const engine = {
     id: run.id, model: run.model_family, tier: Number(run.tp_tier.match(/^tp(\d+)/)[1]),
     full: run.engine_display, variant: run.model_display, archived: run.is_current_best === false,
     setup: [run.precision_short, device === "DGX Spark" ? "" : device, clockPolicy(run)].filter(Boolean).join(" · "),
-    source: run.source_url?.startsWith("https://") ? run.source_url : receipts, receipts,
+    source: https(run.source_url) || receipts, receipts, card: https(run.card_url),
+    date: run.date, package: run.package, detail: run.precision_detail, context: run.context_limit, notes: run.notes, pillars: run.composite.pillars,
     index: run.composite.total, exact: run.composite.total_exact,
     // Task speed is left out: this ranks being right, not being quick.
     correct: s.task_checks + s.decode_gates + s.needles + s.fidelity_short + s.fidelity_32k,
-    code: decode?.code?.tokens_s, prose: decode?.prose?.tokens_s,
+    code: decode?.code?.tokens_s, prose: decode?.prose?.tokens_s, structured: decode?.structured?.tokens_s,
     wait32: prefill?.["32768"]?.cold_ttft_s,
     read: prefill?.["32768"]?.cold_tokens_s, again: prefill?.["32768"]?.replay_ttft_s,
     eight: concurrency?.["8"]?.aggregate_tokens_s, stream: concurrency?.["8"]?.stream_tokens_s, streamWait: concurrency?.["8"]?.stream_ttft_s,
-    four: c4?.median_wall_s, fourRound: fourRound(c4), tasks: quality?.passed, lookups: needles?.passed,
+    four: c4?.median_wall_s, fourRound: fourRound(c4), tasks: quality?.passed, tasksOf: quality?.total, lookups: needles?.passed, lookupsOf: needles?.total,
+    cutShort: c4?.all_complete === false,
     nll: deltas.length ? Math.max(...deltas) : null,
     weights: servedWeights(run), badges: run.badges, temperature: run.fixed_temperature,
   };
+  engine.words = [engine.full, run.engine_vendor, engine.model, engine.variant, engine.setup, device, run.gpu_clock_limit_mhz, engine.detail, run.appliance.drafter, engine.weights.label, badgeWords(engine)].join(" ").toLowerCase();
+  return engine;
 }
 
 // Short names keep a one-word mode such as (Strict), because it changes what you run. Then falling back to the full name, then the model variant, until each is unique.
@@ -132,43 +136,15 @@ function ranked(engines, use) {
   return [...engines].sort((a, b) => value(b) - value(a) || b.exact - a.exact);
 }
 
-/* Links. Older pages used the same ?model=, ?tier= and ?run= names. */
+/* Links. The leaderboard view reads its own, in board.mjs. */
 
 const best = (engines) => ranked(engines, "everything")[0];
 
-function findModel(board, text) {
-  const want = slug(text), models = [...new Set(board.groups.map((g) => g.model))];
-  if (!want) return {};
-  const model = models.find((m) => slug(m) === want) || models.find((m) => slug(m).startsWith(want)) || models.find((m) => slug(m).includes(want));
-  if (model) return { model };
-  const variant = best([...board.byId.values()].filter((e) => !e.archived && slug(e.variant).includes(want)));
-  return variant ? { model: variant.model, tier: variant.tier, run: variant.id } : {};
-}
-
 export function readLink(search, board) {
   const params = new URLSearchParams(search);
-  const get = (...names) => names.map((n) => params.get(n)?.trim()).find(Boolean) || "";
-  const asked = get("for"), sort = get("sort");
-  const use = Object.hasOwn(USES, asked) ? asked : Object.hasOwn(OLD_SORTS, sort) ? OLD_SORTS[sort] : "everything";
-
-  // Older pages called this precision=native or precision=lossless.
-  const unchanged = ["unchanged", "native", "lossless"].includes(get("weights", "precision", "fidelity").toLowerCase());
-
-  const left = board.byId.has(get("left")) ? get("left") : null;
-  const id = get("run").toLowerCase(), exact = id && [...board.byId.values()].find((e) => e.id.toLowerCase() === id);
-  if (exact) return { model: exact.model, tier: exact.tier, use, unchanged, run: exact.id, left };
-
-  const query = get("q", "search"), named = get("model", "family");
-  let found = findModel(board, named || query);
-  const tier = Number(get("tier").match(/^tp=?(\d+)/i)?.[1]) || found.tier;
-  if (query && !found.run && (named || !found.model)) {
-    const hits = [...board.byId.values()].filter((e) => !e.archived && slug(e.full).includes(slug(query)) && slug(query)
-      && (!found.model || e.model === found.model) && (!tier || e.tier === tier));
-    const hit = best(hits);
-    if (hit) return { model: hit.model, tier: hit.tier, use, unchanged, run: hit.id, left };
-  }
-  const group = nearest(board, found.model, tier);
-  return { model: group.model, tier: group.tier, use, unchanged, run: found.run && group.tier === found.tier ? found.run : null, left };
+  const engine = (name) => board.byId.get(params.get(name)), asked = params.get("for");
+  const { model, tier } = engine("run") || nearest(board, params.get("model"), Number(params.get("tier")?.slice(2)));
+  return { model, tier, use: Object.hasOwn(USES, asked) ? asked : "everything", unchanged: params.get("weights") === "unchanged", run: engine("run")?.id || null, left: engine("left")?.id || null };
 }
 
 export function writeLink({ model, tier, use, unchanged, run, left }) {
@@ -274,7 +250,7 @@ function weightsFor(state, everyone, top, unchanged) {
   return { says, offer: `Want them unchanged? ${costOf(state.use, top, alt)} It serves the ${alt.weights.what}.`, action: `Run ${alt.name} instead`, next: change({ unchanged: true, run: top.id }) };
 }
 
-function cautionsFor(e) {
+export function cautionsFor(e) {
   const { lossy, incomplete } = e.badges, out = [];
   if (lossy) out.push(`Predictions drift: it finds a fixed text harder to predict than the reference, by ${signed(e.nll)} NLL.`);
   if (incomplete) {
@@ -285,7 +261,7 @@ function cautionsFor(e) {
   return out;
 }
 
-const badgeWords = (e) => [
+export const badgeWords = (e) => [
   e.badges.lossy && "Predictions drift", e.badges.incomplete && "Incomplete", has(e.temperature) && `Temp ${one(e.temperature)}`,
 ].filter(Boolean).join(", ");
 
@@ -314,7 +290,6 @@ export function view(board, state) {
     rows: list.map((engine, i) => ({
       engine, badges: badgeWords(engine), value: shown[i] ?? "–", share: numbers[i] === null ? 0 : numbers[i] / most,
       place: numbers[i] === null || list.length === 1 ? "–" : 1 + numbers.filter((n) => n !== null && n > numbers[i]).length,
-      cells: FACTS.filter((f) => !f.words).map((f) => (has(f.value(engine)) ? f.show(f.value(engine)) : "–")),
     })),
   };
 }

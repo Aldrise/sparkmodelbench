@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { FACTS, USES, clock, loadBoard, menu, readLink, view, writeLink, written } from "./site/picks.mjs";
+import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./site/board.mjs";
 
 const data = JSON.parse(readFileSync(new URL("./site/data/leaderboard.json", import.meta.url)));
 const board = loadBoard(data);
@@ -26,41 +27,8 @@ const scored = (id, total, code, over = {}) => {
 const small = (...runs) => loadBoard({ runs });
 const at = (b, over = {}) => view(b, { model: "M-1", tier: 1, use: "everything", unchanged: false, run: null, left: null, ...over });
 
-test("links the README and old pages already use still open the right model", () => {
-  assert.equal(open("?model=Qwen3.8-Flash-Next").model, "Qwen3.8-Flash-Next");
-  assert.equal(open("?model=qwen38-27b").model, "Qwen3.8-27B");
-  assert.equal(open("?family=ling").model, "Ling-3.2-air");
-  const tiered = open("?tier=tp2-256gb&model=GLM-5.3-Flash");
-  assert.deepEqual([tiered.model, tiered.tier], ["GLM-5.3-Flash", 2]);
-});
-
-test("every ?run= link opens its own model and tier, archived runs included", () => {
-  for (const r of data.runs) {
-    const s = open("?run=" + r.id.toUpperCase()), v = view(board, s);
-    assert.equal(s.model, r.model_family);
-    assert.equal(s.tier, Number(r.tp_tier[2]));
-    assert.ok(v.top.id === r.id || v.rival.id === r.id, r.id);
-  }
-});
-
-test("old sort links choose the matching use", () => {
-  assert.equal(open("?sort=decode_code").use, "code");
-  assert.equal(open("?sort=prefill_32k").use, "documents");
-  assert.equal(open("?sort=c8_agg").use, "users");
-  assert.equal(open("?sort=quality").use, "answers");
-  assert.equal(open("?sort=engine").use, "everything");
-});
-
-test("a model variant or engine search opens that run", () => {
-  const variant = open("?model=lingsante");
-  assert.equal(variant.model, "Ling-3.2-air");
-  assert.equal(data.runs.find((r) => r.id === variant.run).model_display, "LingSante-3.1-air-VL");
-  const engine = open("?model=GLM-5.3-Flash&q=sparkglm");
-  assert.match(board.byId.get(engine.run).full, /sparkglm/i);
-});
-
 test("a bad or hostile link falls back to a real view", () => {
-  for (const q of ["", "?model=nope&tier=tp9", "?for=constructor&run=__proto__", "?model=%3Cscript%3E", "?tier=tp4-512gb&model=Ling-3.2-air", "?q=zzzz", "?%E0%A4%A"]) {
+  for (const q of ["", "?model=nope&tier=tp9", "?for=constructor&run=__proto__&tier=tp1", "?tier=tp1&model=%3Cscript%3E", "?tier=tp4&model=Ling-3.2-air", "?%E0%A4%A"]) {
     const s = open(q);
     assert.ok(Object.hasOwn(USES, s.use));
     assert.ok(view(board, s).top, q);
@@ -338,7 +306,128 @@ test("the only unchanged engine is not called the only engine", () => {
   assert.match(v.reason, /only engine verified as serving this model unchanged/);
 });
 
-test("old native filters open the unchanged ranking", () => {
-  for (const q of ["?fidelity=native", "?precision=lossless", "?fidelity=lossless", "?weights=unchanged", "?weights=unchanged&run=" + data.runs[0].id]) assert.equal(open(q).unchanged, true, q);
-  assert.equal(open("?fidelity=red").unchanged, false);
+/* The leaderboard view */
+
+const table = (query = "") => boardView(board, readBoard(query, board));
+const all = readBoard("", board), current = data.runs.filter((r) => r.is_current_best);
+const ids = (section) => section.rows.map((r) => r.engine.id);
+
+test("links shared from the old page open the leaderboard, new pick links and the bare page do not", () => {
+  for (const q of ["?model=Qwen3.8-Flash-Next", "?tier=tp2-256gb&model=GLM-5.3-Flash", "?run=" + data.runs[0].id, "?sort=c8_agg", "?q=vllm", "?history=1", "?hardware=DGX+Spark", "?view=leaderboard", "?view=leaderboard&tier=tp4"]) assert.equal(opensBoard(q), true, q);
+  for (const q of ["", "?utm_source=x", "?model=GLM-5.3-Flash&tier=tp2", "?model=GLM-5.3-Flash&tier=tp2&run=x&left=y&weights=unchanged"]) assert.equal(opensBoard(q), false, q);
+  for (const { model, tier } of board.groups) assert.equal(opensBoard(writeLink({ ...open(""), model, tier })), false);
+});
+
+test("old links keep their model, tier, order, search and versions", () => {
+  const read = (q) => readBoard(q, board);
+  assert.equal(read("?model=qwen38-27b").model, "Qwen3.8-27B");
+  assert.equal(read("?family=ling").model, "Ling-3.2-air");
+  assert.deepEqual([read("?tier=tp2-256gb&model=GLM-5.3-Flash").model, read("?tier=tp2-256gb&model=GLM-5.3-Flash").tier], ["GLM-5.3-Flash", 2]);
+  assert.equal(read("?tier=tp4-512gb&model=Ling-3.2-air").tier, null);
+  assert.deepEqual([read("?sort=c4_wall").sort, read("?sort=c4_wall").reverse, read("?sort=c4_wall&dir=desc").reverse, read("?sort=decode_code&dir=asc").reverse], ["c4_wall", false, true, true]);
+  assert.equal(read("?sort=constructor").sort, "composite");
+  assert.equal(read("?history=1").older, true);
+  for (const q of ["?fidelity=native", "?precision=lossless", "?weights=unchanged"]) assert.equal(read(q).unchanged, true, q);
+  assert.equal(read("?fidelity=red").q, "drift");
+  assert.deepEqual([read("?model=lingsante").model, read("?model=lingsante").q], ["Ling-3.2-air", "lingsante"]);
+  assert.ok(table("?model=lingsante").sections[0].rows.every((r) => r.engine.variant.startsWith("LingSante")));
+  assert.deepEqual([read("?model=qwen").model, read("?model=qwen").q], [null, "qwen"]);
+});
+
+test("every ?run= link shows its own row, archived runs included", () => {
+  for (const r of data.runs) {
+    const { sections } = table("?run=" + r.id.toUpperCase());
+    assert.equal(sections.length, 1);
+    assert.deepEqual([sections[0].model, sections[0].tier], [r.model_family, Number(r.tp_tier[2])]);
+    assert.ok(ids(sections[0]).includes(r.id), r.id);
+  }
+});
+
+test("opening a row keeps the other tables in view", () => {
+  const { id } = current[0], v = table(writeBoard({ ...all, run: id }));
+  assert.equal(v.sections.length, table().sections.length);
+  assert.equal(readBoard(writeBoard({ ...all, run: id }), board).run, id);
+});
+
+test("leaderboard links round trip", () => {
+  for (const change of [{}, { tier: 4 }, { model: "GLM-5.3-Flash", tier: 2, sort: "decode_code", reverse: true }, { sort: "replay_32k", q: "a b&c", unchanged: true, older: true }, { model: board.byId.get(data.runs[0].id).model, tier: board.byId.get(data.runs[0].id).tier, run: data.runs[0].id }, { run: current[0].id }]) {
+    const state = { ...all, ...change };
+    assert.ok(opensBoard(writeBoard(state)));
+    assert.deepEqual(readBoard(writeBoard(state), board), state);
+  }
+});
+
+test("the whole leaderboard shows each current entry once, best score first", () => {
+  const { sections } = table();
+  assert.deepEqual(sections.flatMap(ids).sort(), current.map((r) => r.id).sort());
+  for (const { rows } of sections) {
+    const scores = rows.map((r) => r.engine.exact);
+    assert.deepEqual(scores, [...scores].sort((a, b) => b - a));
+    assert.equal(rows[0].place, 1);
+  }
+});
+
+test("a column sorts its best first, reverses, and keeps places and missing results put", () => {
+  const b = small(scored("A", 90, 50), scored("B", 80, 100), scored("C", 70, null), scored("D", 80, 70));
+  const show = (over) => boardView(b, { ...all, ...over }).sections[0].rows.map((r) => [r.engine.name, r.place]);
+  assert.deepEqual(show({}), [["A", 1], ["B", 2], ["D", 2], ["C", 4]]);
+  assert.deepEqual(show({ sort: "decode_code" }), [["B", 2], ["D", 2], ["A", 1], ["C", 4]]);
+  assert.deepEqual(show({ sort: "decode_code", reverse: true }), [["A", 1], ["D", 2], ["B", 2], ["C", 4]]);
+  assert.deepEqual(show({ sort: "engine" }).map(([n]) => n), ["A", "B", "C", "D"]);
+  for (const c of COLUMNS) {
+    const values = table("?view=leaderboard&model=Qwen4&sort=" + c.key).sections[0].rows.map((r) => c.value(r.engine)).filter((v) => v !== null && v !== undefined);
+    assert.deepEqual(values, [...values].sort((x, y) => (c.lower ? x - y : y - x)), c.key);
+  }
+});
+
+test("the best speed in a table is marked, over the whole table", () => {
+  const cell = (rows, name) => rows.find((r) => r.engine.name === name).cells[COLUMNS.findIndex((c) => c.key === "decode_code")];
+  const { rows } = boardView(small(scored("A", 90, 50), scored("B", 80, 100)), all).sections[0];
+  assert.deepEqual([cell(rows, "A").best, cell(rows, "A").share, cell(rows, "B").best, cell(rows, "B").share], [false, 0.5, true, 1]);
+  assert.equal(cell(boardView(small(scored("A", 90, 50)), all).sections[0].rows, "A").best, false);
+});
+
+test("search needs every word and looks at engines, models, weights and setup", () => {
+  const b = small(run("Quick Engine", { gpu_clock_limit_mhz: 2200 }), run("Slow Engine", { hardware_group: "1× HP ZGX Nano", ...exact }));
+  const found = (q) => boardView(b, { ...all, q }).sections.flatMap((s) => s.rows.map((r) => r.engine.name));
+  assert.deepEqual(found("quick"), ["Quick Engine"]);
+  assert.deepEqual(found("ENGINE m-1").length, 2);
+  assert.deepEqual(found("zgx unchanged"), ["Slow Engine"]);
+  assert.deepEqual(found("2200 mhz"), ["Quick Engine"]);
+  assert.deepEqual(found("quick zgx"), []);
+  const clocks = small(run("A", { gpu_clock_limit_mhz: 2200 }), run("B", { gpu_clock_capped: false }), run("C"));
+  for (const [q, names] of [["capped", ["A"]], ["uncapped", ["B"]]]) assert.deepEqual(boardView(clocks, { ...all, q }).sections.flatMap((s) => s.rows.map((r) => r.engine.name)), names);
+  assert.deepEqual(boardView(b, { ...all, unchanged: true }).sections[0].rows.map((r) => r.engine.name), ["Slow Engine"]);
+});
+
+test("filtering never changes an entry's place", () => {
+  const places = new Map(table().sections.flatMap((s) => s.rows.map((r) => [r.engine.id, r.place])));
+  for (const r of table("?weights=unchanged&view=leaderboard").sections.flatMap((s) => s.rows)) assert.equal(r.place, places.get(r.engine.id));
+});
+
+test("older versions join unranked and name what replaced them", () => {
+  const rows = table("?history=1").sections.flatMap((s) => s.rows);
+  assert.equal(rows.length, data.runs.length);
+  for (const { engine, place } of rows) assert.equal(place === "–", engine.archived);
+  assert.equal(table().older.count, data.runs.length - current.length);
+});
+
+test("tabs count what they open, and never open an empty table", () => {
+  for (const q of ["", "?tier=tp4-512gb", "?model=GLM-5.3-Flash", "?history=1"]) {
+    const { tiers, models } = table(q);
+    for (const tab of [...tiers, ...models]) assert.equal(boardView(board, tab.state).sections.reduce((n, s) => n + s.rows.length, 0), tab.count, tab.label);
+    for (const tabs of [tiers, models]) assert.equal(tabs.filter((t) => t.current).length, 1);
+  }
+});
+
+test("every row and its details read cleanly", () => {
+  for (const { rows } of table("?history=1").sections) for (const { engine, place, cells, note } of rows) {
+    const d = details(board, engine);
+    const text = JSON.stringify([place, cells.map((c) => c.text), note, d.points, d.setup, d.cautions, d.versions.map((v) => [v.date, v.name, v.score])]);
+    assert.doesNotMatch(text, /undefined|NaN|null|\[object|[−+]0\.000/, engine.id);
+    assert.ok(cells.every((c) => c.share === undefined || (c.share >= 0 && c.share <= 1)));
+    assert.equal(d.points.reduce((n, p) => n + p.max, 0), 100);
+    assert.ok(Math.abs(d.points.reduce((n, p) => n + Number(p.points), 0) - engine.index) < 0.4, engine.id);
+    if (d.versions.length) assert.ok(d.versions.some((v) => v.id === engine.id));
+  }
 });
