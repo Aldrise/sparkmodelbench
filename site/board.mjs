@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
+import { cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=6";
+
+// The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
+// part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
+export const COLUMNS = [
+  { key: "composite", about: "Full score: speed, accuracy and long context together", label: "SparkIndex", unit: "of 100", mark: true, value: (e) => e.exact, show: (e) => one(e.index) },
+  { key: "quality", field: "tasks", part: "quality", about: "Agent tasks passed", label: "Tasks", unit: "passed", value: (e) => part(e.tasks, e.tasksOf), show: (e) => `${e.tasks}/${e.tasksOf}` },
+  { key: "needles", field: "lookups", part: "fidelity", about: "Facts found in 16K to 128K of context", label: "Lookups", unit: "correct", value: (e) => part(e.lookups, e.lookupsOf), show: (e) => `${e.lookups}/${e.lookupsOf}` },
+  { key: "fidelity_nll", field: "nll", part: "fidelity", about: "How much harder it finds a fixed text to predict than the reference does. Full marks at +0.015 or less", label: "NLL", unit: "vs reference", lower: true, value: (e) => e.nll, show: (e) => signed(e.nll) },
+  { key: "c4_wall", field: "four", part: "c4", award: "Fastest 4 at once", about: "Time to finish four 16K prompts that arrive a second apart", label: "4 at once", unit: "seconds", lower: true, mark: true, value: (e) => e.four, show: (e) => seconds(e.four) },
+  { key: "decode_code", field: "code", part: "decode", award: "Fastest code", about: "Writing code for one person", label: "Code", unit: "tok/s", mark: true, bar: true, value: (e) => e.code, show: (e) => one(e.code) },
+  { key: "decode_prose", field: "prose", part: "decode", about: "Writing prose for one person", label: "Prose", unit: "tok/s", mark: true, bar: true, value: (e) => e.prose, show: (e) => one(e.prose) },
+  { key: "decode_structured", field: "structured", part: "decode", about: "Writing structured output for one person", label: "Structured", unit: "tok/s", mark: true, bar: true, value: (e) => e.structured, show: (e) => one(e.structured) },
+  { key: "prefill_32k", field: "read", part: "prefill", award: "Fastest reader", about: "Reading a new 32K-token prompt", label: "Reads 32K", unit: "tok/s", mark: true, bar: true, value: (e) => e.read, show: (e) => whole(e.read) },
+  { key: "replay_32k", part: "prefill", about: "Wait for the first token when the same 32K prompt is sent again", label: "Replay", unit: "seconds", lower: true, mark: true, value: (e) => e.again, show: (e) => seconds(e.again) },
+  { key: "c8_agg", part: "concurrency", award: "Fastest 8 at once", about: "Eight short requests together, combined", label: "8 at once", unit: "total tok/s", mark: true, bar: true, value: (e) => e.eight, show: (e) => one(e.eight) },
+];
+const PARTS = [["quality", "Agent tasks", 25], ["fidelity", "Lookups and predictions", 20], ["c4", "Four long requests", 20], ["prefill", "Reading prompts", 15], ["decode", "Writing", 12], ["concurrency", "Many requests", 8]];
+const MEDALS = ["", "gold", "silver", "bronze"];
+
+const part = (n, of) => (of ? n / of : null);
+
+/* Links. Every link shared from the original page keeps working, and opens here. */
+
+const OLD_FILTERS = { lossy: "drift", yellow: "drift", red: "drift", incomplete: "incomplete", "fixed-temp": "temp" };
+
+// The page opens on the leaderboard. Links to the pick name a tier such as tp4. The original page wrote tp4-512gb or left it out.
+export function opensBoard(search) {
+  const params = new URLSearchParams(search);
+  return params.has("view") ? params.get("view") !== "pick" : !/^tp\d$/.test(params.get("tier"));
+}
+
+// A model's name or part of it. A variant such as LingSante, or a family such as Qwen, becomes a search.
+function findModel(board, text) {
+  const want = slug(text), models = board.groups.map((g) => g.model), only = (test) => { const hits = new Set(models.filter(test)); return hits.size === 1 ? [...hits][0] : null; };
+  if (!want) return {};
+  const model = only((m) => slug(m) === want) || only((m) => slug(m).startsWith(want)) || only((m) => slug(m).includes(want));
+  if (model || models.some((m) => slug(m).includes(want))) return model ? { model } : { q: text };
+  return { model: [...board.byId.values()].find((e) => e.variant !== e.model && slug(e.variant).includes(want))?.model, q: text };
+}
+
+export function readBoard(search, board) {
+  const params = new URLSearchParams(search);
+  const get = (...names) => names.map((n) => params.get(n)?.trim()).find(Boolean) || "";
+  const id = get("run").toLowerCase(), run = id && [...board.byId.values()].find((e) => e.id.toLowerCase() === id);
+  // The original page's run links named only the run, so they open its table. This view's own links say what to show.
+  const alone = params.has("view") ? null : run, named = alone || findModel(board, get("model", "family")), model = named.model || null;
+  const tier = alone ? alone.tier : Number(get("tier").match(/^tp=?(\d)/i)?.[1]) || null;
+  const column = COLUMNS.find((c) => c.key === get("sort")), sort = column || get("sort") === "engine" ? get("sort") : "composite";
+  const filter = get("weights", "precision", "fidelity").toLowerCase();
+  return {
+    model, tier: board.groups.some((g) => g.tier === tier && (!model || g.model === model)) ? tier : null,
+    sort, reverse: get("dir") === (lowFirst(sort) ? "desc" : "asc"),
+    q: get("q", "search") || named.q || get("hardware") || (Object.hasOwn(OLD_FILTERS, filter) ? OLD_FILTERS[filter] : ""),
+    unchanged: ["unchanged", "native", "lossless"].includes(filter),
+    older: Boolean(run?.archived) || ["1", "true", "all"].includes(get("history")), run: run?.id || null,
+  };
+}
+
+const lowFirst = (sort) => sort === "engine" || COLUMNS.find((c) => c.key === sort).lower === true;
+
+export function writeBoard({ model, tier, sort, reverse, q, unchanged, older, run }) {
+  const params = new URLSearchParams({ view: "leaderboard" });
+  if (tier) params.set("tier", "tp" + tier);
+  if (model) params.set("model", model);
+  if (sort !== "composite" || reverse) params.set("sort", sort);
+  if (reverse) params.set("dir", lowFirst(sort) ? "desc" : "asc");
+  if (q) params.set("q", q);
+  if (unchanged) params.set("weights", "unchanged");
+  if (older) params.set("history", "1");
+  if (run) params.set("run", run);
+  return "?" + params;
+}
+
+/* The tables */
+
+function sorted(engines, { sort, reverse }) {
+  const flip = (reverse ? -1 : 1) * (lowFirst(sort) ? 1 : -1);
+  if (sort === "engine") return [...engines].sort((a, b) => flip * a.name.localeCompare(b.name, "en", { numeric: true }));
+  const { value } = COLUMNS.find((c) => c.key === sort);
+  return [...engines].sort((a, b) => has(value(b)) - has(value(a)) || (has(value(a)) && flip * (value(a) - value(b))) || b.exact - a.exact);
+}
+
+// Medals, badges and marks compare every ranked engine in the table, so a filter never hands one to somebody else.
+function toSection({ model, tier, engines: ranked }, engines, state) {
+  const contested = ranked.length > 1, unchanged = ranked.filter((e) => e.weights.unchanged);
+  const best = COLUMNS.map((c) => { const all = ranked.filter((e) => !unsound(e, c.field)).map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
+  const leads = (e, i) => !e.archived && !unsound(e, COLUMNS[i].field) && has(best[i]) && COLUMNS[i].value(e) === best[i];
+  const awards = (e) => (e.archived ? [] : [
+    unchanged.length < ranked.length && e.weights.unchanged && e.exact === Math.max(...unchanged.map((x) => x.exact)) && { label: "Best unchanged", about: "Highest score here among engines that serve their checkpoint exactly as published" },
+    e.tasksOf > 0 && e.tasks === e.tasksOf && { label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
+    ...COLUMNS.map((c, i) => c.award && leads(e, i) && { label: c.award, about: `${c.about}. ${c.show(e)}, the best full result here`, part: c.part }),
+  ].filter(Boolean));
+  return {
+    model, tier, state: { ...state, model, tier, run: null },
+    rows: sorted(engines, state).map((engine) => {
+      const place = engine.archived ? "–" : 1 + ranked.filter((e) => e.index > engine.index).length;
+      return {
+        engine, place, medal: (contested && MEDALS[place]) || "", awards: awards(engine), warnings: warningsFor(engine), parts: partsOf(engine),
+        note: engine.variant === model ? "" : engine.variant,
+        cells: COLUMNS.map((c, i) => {
+          const value = c.value(engine);
+          if (!has(value)) return { text: "–", best: false };
+          return { text: starred(engine, c.field, c.show(engine)), star: engine.stars[c.field], best: Boolean(c.mark) && leads(engine, i), ...(c.bar && { share: Math.min(1, value / (best[i] ?? value)) }) };
+        }),
+      };
+    }),
+  };
+}
+
+export function boardView(board, state) {
+  const { model, tier, q, unchanged, older } = state;
+  const listed = [...board.byId.values()].filter((e) => older || !e.archived), words = q.toLowerCase().split(/\s+/);
+  const found = listed.filter((e) => (!unchanged || e.weights.unchanged) && words.every((w) => (w === "capped" ? e.words.includes("mhz cap") : e.words.includes(w))));
+  const within = (engines, m, t) => engines.filter((e) => (!m || e.model === m) && (!t || e.tier === t));
+  const tab = (label, m, t, current) => ({ label, current, count: within(found, m, t).length, state: { ...state, model: m, tier: t, run: null } });
+  const tiers = [...new Set(board.groups.map((g) => g.tier))].sort(), size = (m) => within(listed, m, null).length;
+  const models = [...new Set(board.groups.map((g) => g.model))].sort((a, b) => size(b) - size(a) || a.localeCompare(b));
+  return {
+    // Choosing a tier the model isn't tested on shows every model there, rather than nothing.
+    tiers: [tab("All", model, null, !tier), ...tiers.map((t) => tab(sparks(t), within(listed, model, t).length ? model : null, t, t === tier))],
+    models: [tab("All models", null, tier, !model), ...models.filter((m) => m === model || within(listed, m, tier).length).map((m) => tab(m, m, tier, m === model))],
+    older: { count: within([...board.byId.values()].filter((e) => e.archived), model, tier).length, state: { ...state, older: !older, run: null } },
+    sections: models.flatMap((m) => tiers.map((t) => ({ group: board.groups.find((g) => g.model === m && g.tier === t), engines: within(within(found, model, tier), m, t) })))
+      .filter(({ engines }) => engines.length).map(({ group, engines }) => toSection(group, engines, state)),
+  };
+}
+
+const partsOf = (e) => PARTS.map(([key, label, max]) => ({ key, label, max, points: one(e.pillars[key]), share: e.pillars[key] / max }));
+
+// What opens under a row.
+export function details(board, e) {
+  const versions = [...board.byId.values()].filter((x) => x.package === e.package && x.model === e.model && x.tier === e.tier);
+  return {
+    points: partsOf(e),
+    setup: [e.full, e.variant === e.model ? "" : e.variant, e.setup, e.context ? `${whole(e.context)} token context` : ""].filter(Boolean),
+    cautions: [...cautionsFor(e), ...COLUMNS.filter((c) => e.stars[c.field]).map((c) => `* ${e.stars[c.field]}`)],
+    notes: [e.detail, e.notes].filter(Boolean),
+    versions: versions.length > 1 ? versions.sort((a, b) => Boolean(a.archived) - Boolean(b.archived) || b.date.localeCompare(a.date)).map((v) => ({ id: v.id, date: v.date, name: v.full, score: one(v.index), current: !v.archived })) : [],
+  };
+}

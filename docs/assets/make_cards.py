@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Render SparkModelBench repo banner and 1280x640 social preview cards.
+"""Render the SparkModelBench repo banner, and photograph the leaderboard for the 1280x640 social preview.
 
 Reads live scores from site/data/leaderboard.json and embeds the official
 Enntity Labs logo SVG so the cards stay aligned with the leaderboard site.
@@ -9,13 +9,16 @@ Usage:
     python3 docs/assets/make_cards.py
 """
 import base64
+import functools
 import html
+import http.server
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -76,7 +79,7 @@ def load_summary():
         leaders.append({
             "family": fam,
             "tp_tier": top["tp_tier"],
-            "tp_badge": "TP=2" if top["tp_tier"].startswith("tp2") else "TP=1",
+            "tp_badge": "TP=" + top["tp_tier"].removeprefix("tp").split("-")[0],
             "is_tp1": top["tp_tier"].startswith("tp1"),
             "engine": top["engine_display"],
             "count": len(fam_runs),
@@ -98,7 +101,7 @@ def load_summary():
     }
 
 
-def build_rows_html(leaders, compact=False):
+def build_rows_html(leaders):
     rows = []
     for item in leaders:
         segs = "".join(
@@ -130,10 +133,9 @@ def build_rows_html(leaders, compact=False):
     return "\n".join(rows)
 
 
-def render_html(variant, summary, logo_data_uri):
-    is_banner = variant == "banner"
-    w, h = (1800, 600) if is_banner else (1280, 640)
-    rows_html = build_rows_html(summary["leaders"], compact=not is_banner)
+def render_html(summary, logo_data_uri):
+    w, h = 1800, 600
+    rows_html = build_rows_html(summary["leaders"])
 
     prop_segs = "".join(
         f'<span class="prop-seg" style="width:{pts}%;background:{color}"></span>'
@@ -148,54 +150,30 @@ def render_html(variant, summary, logo_data_uri):
     # Layout tuning per aspect ratio (fit up to 7 featured rows cleanly)
     n_rows = len(summary["leaders"])
     dense_hud = n_rows >= 7
-    if is_banner:
-        frame_pad = "20px 34px 16px"
-        grid_cols = "1.06fr 0.94fr"
-        col_gap = "38px"
-        title_size = "78px"
-        sub_size = "20.5px"
-        logo_h = "46px"
-        hero_gap = "17px"
-        row_pad = "7px 15px" if dense_hud else "11px 15px"
-        fam_size = "15.5px" if dense_hud else "17.5px"
-        sub_row_size = "11.5px" if dense_hud else "12.5px"
-        bar_w = "150px" if dense_hud else "154px"
-        score_size = "16.5px" if dense_hud else "18.5px"
-        score_pad = "3px 8px" if dense_hud else "4px 8px"
-        hud_head_pad = "10px 15px" if dense_hud else "13px 16px"
-        hud_foot_pad = "8px 15px" if dense_hud else "9px 15px"
-        chip_size = "12.5px"
-        chip_pad = "6px 11px"
-        footer_size = "14px"
-    else:
-        frame_pad = "24px 32px 20px"
-        grid_cols = "1.02fr 0.98fr"
-        col_gap = "28px"
-        title_size = "62px"
-        sub_size = "18px"
-        logo_h = "44px"
-        hero_gap = "20px"
-        row_pad = "8.5px 14px" if dense_hud else "13.5px 15px"
-        fam_size = "15px" if dense_hud else "16.5px"
-        sub_row_size = "11px" if dense_hud else "12px"
-        bar_w = "110px" if dense_hud else "118px"
-        score_size = "15.5px" if dense_hud else "17.5px"
-        score_pad = "3px 7px" if dense_hud else "4px 8px"
-        hud_head_pad = "10px 14px" if dense_hud else "12px 14px"
-        hud_foot_pad = "8px 14px" if dense_hud else "9px 15px"
-        chip_size = "11.5px"
-        chip_pad = "5.5px 9px"
-        footer_size = "13.5px"
+    frame_pad = "20px 34px 16px"
+    grid_cols = "1.06fr 0.94fr"
+    col_gap = "38px"
+    title_size = "78px"
+    sub_size = "20.5px"
+    logo_h = "46px"
+    hero_gap = "17px"
+    row_pad = "7px 15px" if dense_hud else "11px 15px"
+    fam_size = "15.5px" if dense_hud else "17.5px"
+    sub_row_size = "11.5px" if dense_hud else "12.5px"
+    bar_w = "150px" if dense_hud else "154px"
+    score_size = "16.5px" if dense_hud else "18.5px"
+    score_pad = "3px 8px" if dense_hud else "4px 8px"
+    hud_head_pad = "10px 15px" if dense_hud else "13px 16px"
+    hud_foot_pad = "8px 15px" if dense_hud else "9px 15px"
+    chip_size = "12.5px"
+    chip_pad = "6px 11px"
+    footer_size = "14px"
     hidden_note = (
         f'+{summary["hidden_count"]} more models on site · '
         if summary.get("hidden_count", 0) > 0
         else ""
     )
-    foot_copy = (
-        f'{hidden_note}Per-model normalized serving · quality &amp; excess NLL'
-        if is_banner
-        else f'{hidden_note}Normalized serving · quality &amp; excess NLL'
-    )
+    foot_copy = f'{hidden_note}Per-model normalized serving · quality &amp; excess NLL'
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -393,7 +371,7 @@ def render_html(variant, summary, logo_data_uri):
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: {13 if is_banner else 12}px {16 if is_banner else 14}px;
+    padding: 13px 16px;
     border-radius: 13px;
     background: rgba(15, 23, 42, 0.62);
     border: 1px solid rgba(148, 163, 184, 0.16);
@@ -403,7 +381,7 @@ def render_html(variant, summary, logo_data_uri):
     justify-content: space-between;
     align-items: center;
     font-family: "JetBrains Mono", monospace;
-    font-size: {11.5 if is_banner else 10.5}px;
+    font-size: 11.5px;
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }}
@@ -471,7 +449,7 @@ def render_html(variant, summary, logo_data_uri):
     align-items: center;
     gap: 5px;
     font-family: "JetBrains Mono", monospace;
-    font-size: {11.5 if is_banner else 10.5}px;
+    font-size: 11.5px;
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
@@ -486,7 +464,7 @@ def render_html(variant, summary, logo_data_uri):
   .fid-red {{ background: #351624; color: #fb7185; }}
   .fid-note {{
     font-family: "JetBrains Mono", monospace;
-    font-size: {11.5 if is_banner else 10.5}px;
+    font-size: 11.5px;
     color: #94a3b8;
     margin-left: 4px;
   }}
@@ -523,7 +501,7 @@ def render_html(variant, summary, logo_data_uri):
     align-items: center;
     gap: 8px;
     font-family: "JetBrains Mono", monospace;
-    font-size: {12.5 if is_banner else 11.5}px;
+    font-size: 12.5px;
     font-weight: 700;
     letter-spacing: 0.1em;
     color: #00e5ff;
@@ -542,7 +520,7 @@ def render_html(variant, summary, logo_data_uri):
   }}
   .stat-pill {{
     font-family: "JetBrains Mono", monospace;
-    font-size: {11 if is_banner else 10}px;
+    font-size: 11px;
     font-weight: 600;
     color: #cbd5e1;
     background: rgba(11, 16, 28, 0.9);
@@ -656,7 +634,7 @@ def render_html(variant, summary, logo_data_uri):
     font-family: "JetBrains Mono", monospace;
     font-size: {score_size};
     font-weight: 700;
-    min-width: {52 if is_banner else 46}px;
+    min-width: 52px;
     text-align: center;
     padding: {score_pad};
     border-radius: 7px;
@@ -674,7 +652,7 @@ def render_html(variant, summary, logo_data_uri):
     background: rgba(18, 26, 44, 0.72);
     border-top: 1px solid rgba(148, 163, 184, 0.14);
     font-family: "JetBrains Mono", monospace;
-    font-size: {10.5 if is_banner else 9.8}px;
+    font-size: 10.5px;
     color: #94a3b8;
   }}
   .hud-foot strong {{ color: #cbd5e1; }}
@@ -684,8 +662,8 @@ def render_html(variant, summary, logo_data_uri):
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding-top: {12 if is_banner else 14}px;
-    margin-top: {8 if is_banner else 10}px;
+    padding-top: 12px;
+    margin-top: 8px;
     border-top: 1px solid rgba(148, 163, 184, 0.14);
     font-family: "JetBrains Mono", monospace;
     font-size: {footer_size};
@@ -707,7 +685,7 @@ def render_html(variant, summary, logo_data_uri):
   }}
   .url-credit {{
     color: #64748b;
-    font-size: {12 if is_banner else 11}px;
+    font-size: 12px;
   }}
 </style>
 </head>
@@ -785,26 +763,49 @@ def render_html(variant, summary, logo_data_uri):
 """
 
 
-def screenshot(chrome, html_text, out_path, width, height):
-    with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False) as tf:
-        tf.write(html_text)
-        html_path = Path(tf.name)
-    try:
-        cmd = [
-            chrome,
-            "--headless=new",
-            "--disable-gpu",
-            "--hide-scrollbars",
-            "--no-sandbox",
-            "--force-device-scale-factor=1",
-            f"--window-size={width},{height}",
-            "--virtual-time-budget=4000",
-            f"--screenshot={out_path}",
-            html_path.as_uri(),
-        ]
-        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    finally:
-        html_path.unlink(missing_ok=True)
+def screenshot(chrome, url, out_path, width, height):
+    cmd = [
+        chrome,
+        "--headless=new",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--no-sandbox",
+        "--force-device-scale-factor=1",
+        f"--window-size={width},{height}",
+        "--virtual-time-budget=4000",
+        f"--screenshot={out_path}",
+        url,
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+# The social preview is the leaderboard itself: this table, with fewer columns and larger type.
+PHOTO = "?view=leaderboard&model=DeepSeek-V4.1-Flash&tier=tp4"
+PHOTO_CSS = """
+body { zoom: 1.3; overflow: hidden; }
+.page { padding: 0 14px; }
+.topbar { padding: 11px 6px; }
+.topbar::after { content: "enntity.github.io/sparkmodelbench"; color: var(--left); font-weight: 600; }
+.brand { font-size: 24px; }
+.views, .nav, .icon, .filters, .list-head a[href*="tier=tp"]:not([data-key]) { display: none; }
+#board section { padding: 14px 18px 0; }
+section::before { mask: none; }
+.board .row > * { padding-block: 7px; }
+.row:nth-child(n+4), .legend, .scoring, footer { display: none; }
+.board :is(th, td):is(:nth-child(5), :nth-child(6), :nth-child(9), :nth-child(10), :nth-child(12)) { display: none; }
+"""
+
+
+def photograph(chrome, out_path):
+    with tempfile.TemporaryDirectory() as tmp:
+        site = Path(shutil.copytree(ROOT / "site", Path(tmp) / "site"))
+        with (site / "styles.css").open("a") as css:
+            css.write(PHOTO_CSS)
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=site)
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            screenshot(chrome, f"http://127.0.0.1:{server.server_port}/{PHOTO}", out_path, 1280, 640)
+            server.shutdown()
 
 
 def main():
@@ -820,8 +821,11 @@ def main():
     social_out = DOCS_ASSETS / "social-preview.png"
     site_social_out = SITE_ASSETS / "social-preview.png"
 
-    screenshot(chrome, render_html("banner", summary, logo_uri), banner_out, 1800, 600)
-    screenshot(chrome, render_html("social", summary, logo_uri), social_out, 1280, 640)
+    with tempfile.NamedTemporaryFile("w", suffix=".html") as page:
+        page.write(render_html(summary, logo_uri))
+        page.flush()
+        screenshot(chrome, Path(page.name).as_uri(), banner_out, 1800, 600)
+    photograph(chrome, social_out)
     shutil.copy2(social_out, site_social_out)
 
     # Also export JPEG variant alongside PNG (matching sparkqwen / sparkinkling)
