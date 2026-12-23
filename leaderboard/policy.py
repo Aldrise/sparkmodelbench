@@ -18,6 +18,9 @@ SKIP = PLAN["fidelity"]["skip_tokens"]
 NLL_TOLERANCE = 0.015
 NLL_RED = 0.050
 FULL_KV = {"bf16", "fp16", "exact"}
+# Protocol 4 changed only the grading, so protocol 3 receipts can be regraded.
+PROTOCOL_3_GRADER = "0b54ec63d2a72ba1a1f7e9e921632513ec35ac87"
+PROTOCOL_4_GRADER = "818ce2781b8e2dd060f77154655abf9dcea4441f"
 REDUCED_KV = {"bf12", "fp8", "int8", "int4", "nvfp4", "other-reduced"}
 
 
@@ -137,22 +140,33 @@ def check_precision_evidence(entry, appliance):
             raise ValueError("precision_source must link to evidence over HTTPS")
 
 
-def reviewed_quality(review, result, note):
-    """Reconstruct artefact outcomes only for the pinned scorer's literal alias mismatch."""
+def reviewed_quality(review, result, note, receipts=None):
+    """Reconstruct artefact outcomes for a literal alias mismatch or a protocol 4 regrade."""
     if not isinstance(review, dict) or not review:
         raise ValueError("empty quality review")
     lane = result["lanes"]["quality"]
-    if (review.get("reason") != "literal_alias" or not note
-            or result.get("upstreams", {}).get("rigmark-quality") != "452be9d2a9bb19c1085b8048991f6263df9f1b5f"
-            or result.get("model") != "glm-5.3-flash"
-            or review.get("observed_model") != result["model"]
-            or review.get("requested_model") != result["model"]
-            or set(review.get("tasks", {})) != set(lane)):
+    pin = result.get("upstreams", {}).get("rigmark-quality")
+    regrade = (review.get("reason") == "protocol_4_regrade" and pin == PROTOCOL_3_GRADER
+               and review.get("grader") == PROTOCOL_4_GRADER)
+    alias = (review.get("reason") == "literal_alias"
+             and pin == "452be9d2a9bb19c1085b8048991f6263df9f1b5f"
+             and result.get("model") == "glm-5.3-flash"
+             and review.get("observed_model") == result["model"]
+             and review.get("requested_model") == result["model"])
+    if not (alias or regrade) or not note or set(review.get("tasks", {})) != set(lane):
         raise ValueError("incomplete or inapplicable quality review")
+    # A regrade must come from the receipts published with the run.
+    published = {}
+    for path in receipts.glob("*.json") if regrade else ():
+        body = path.read_bytes()
+        published[sha256(body).hexdigest()] = json.loads(body)
     passed = set()
     for name, row in review["tasks"].items():
         checks = row.get("checks")
-        if (lane[name].get("passed") is not False or not isinstance(checks, dict)
+        receipt = published.get(row.get("sha256"), {})
+        if regrade and (receipt.get("task") != name or receipt.get("model_match") is not True):
+            raise ValueError(f"no matching receipt for {name}")
+        if ((alias and lane[name].get("passed") is not False) or not isinstance(checks, dict)
                 or not checks or any(type(b) is not bool for b in checks.values())
                 or type(row.get("turns")) is not int or row["turns"] <= 0
                 or not re.fullmatch("[a-f0-9]{64}", row.get("sha256", ""))):

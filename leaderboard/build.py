@@ -415,7 +415,8 @@ def load_and_validate_run(run_dir: Path):
         policy.check_precision_evidence(entry, result["appliance"])
         policy.validate_nll(result["lanes"].get("fidelity"), run_dir / "fidelity.json")
         review = run_dir / "quality_review.json"
-        reviewed = (policy.reviewed_quality(json.loads(review.read_text()), result, entry.get("quality_note"))
+        reviewed = (policy.reviewed_quality(json.loads(review.read_text()), result, entry.get("quality_note"),
+                                            run_dir / "quality")
                     if review.is_file() else None)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         errors.append(f"{run_dir.name}: {exc}")

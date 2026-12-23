@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -783,6 +784,48 @@ class PrecisionPolicyTest(unittest.TestCase):
         review['tasks']['python-expiry']['checks'] = {}
         with self.assertRaises(ValueError):
             lb.policy.reviewed_quality(review,result,'disclosed')
+
+    def test_protocol_4_regrades(self):
+        from leaderboard import build as lb, regrade
+        paths = [p.parent for p in lb.RUNS_DIR.glob('*/quality_review.json')
+                 if json.loads(p.read_text())['reason'] == 'protocol_4_regrade']
+        self.assertEqual(len(paths), 6)
+        for p in paths:
+            r, errors = lb.load_and_validate_run(p)
+            self.assertEqual(errors, [])
+            q = r['metrics']['quality']
+            self.assertEqual((q['raw_passed'], q['passed'], q['total']), (11, 12, 12))
+            self.assertEqual([x['task'] for x in q['tasks'] if not x['raw_passed']],
+                             ['statement-redact'])
+            review = json.loads((p/'quality_review.json').read_text())
+            for receipt in regrade.receipts(p):
+                task = json.loads(receipt.read_text())['task']
+                if task not in regrade.DOCKER_TASKS:
+                    self.assertEqual(regrade.regrade(receipt), review['tasks'][task])
+
+        result = json.loads((p/'result.json').read_text())
+        def check(change={}, result=result, note='disclosed', receipts=p/'quality'):
+            return lb.policy.reviewed_quality({**review, **change}, result, note, receipts)
+        self.assertEqual(len(check()), 12)
+        row = review['tasks']['statement-redact']
+        altered = {**review['tasks'], 'statement-redact': {**row, 'sha256': '0' * 64}}
+        failed = {**review['tasks'], 'statement-redact': {**row, 'checks': {'public': False}}}
+        self.assertNotIn('statement-redact', check({'tasks': failed}))
+        for bad in [dict(change={'grader': 'f' * 40}), dict(change={'tasks': {}}), dict(note=''),
+                    dict(change={'tasks': altered}), dict(receipts=lb.RUNS_DIR/'absent'),
+                    dict(result={**result, 'upstreams': {'rigmark-quality': 'f' * 40}})]:
+            with self.subTest(bad=list(bad)), self.assertRaises(ValueError):
+                check(**bad)
+        with tempfile.TemporaryDirectory() as directory:
+            for receipt in regrade.receipts(p):
+                data = json.loads(receipt.read_text())
+                (Path(directory)/receipt.name).write_text(json.dumps({**data, 'model_match': False}))
+            tasks = {json.loads(f.read_text())['task']:
+                     {**review['tasks'][json.loads(f.read_text())['task']],
+                      'sha256': hashlib.sha256(f.read_bytes()).hexdigest()}
+                     for f in Path(directory).iterdir()}
+            with self.assertRaises(ValueError):
+                check({'tasks': tasks}, receipts=Path(directory))
 
 
 if __name__ == "__main__":
