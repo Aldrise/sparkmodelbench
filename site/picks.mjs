@@ -99,10 +99,11 @@ function toEngine(run) {
   const receipts = `${REPO}/tree/main/leaderboard/runs/${encodeURIComponent(run.id)}`;
   const https = (url) => (url?.startsWith("https://") ? url : null);
   const device = run.hardware_group.replace(/^\d+\s*[×x]\s*/i, "");
+  const clock = clockPolicy(run);
   const engine = {
     id: run.id, model: run.model_family, tier: Number(run.tp_tier.match(/^tp(\d+)/)[1]),
     full: run.engine_display, variant: run.model_display, archived: run.is_current_best === false,
-    setup: [run.precision_short, device === "DGX Spark" ? "" : device, clockPolicy(run), run.engine_vendor === "Enntity" ? "Made by Enntity" : ""].filter(Boolean).join(" · "),
+    setup: [run.precision_short, device === "DGX Spark" ? "" : device, clock, run.engine_vendor === "Enntity" ? "Made by Enntity" : ""].filter(Boolean).join(" · "),
     source: https(run.source_url) || receipts, receipts, card: https(run.card_url),
     date: run.date, package: run.package, detail: run.precision_detail, context: run.context_limit, notes: run.notes, pillars: run.composite.pillars,
     index: run.composite.total, exact: run.composite.total_exact,
@@ -113,7 +114,7 @@ function toEngine(run) {
     read: prefill?.["32768"]?.cold_tokens_s, again: prefill?.["32768"]?.replay_ttft_s,
     eight: concurrency?.["8"]?.aggregate_tokens_s, stream: concurrency?.["8"]?.stream_tokens_s, streamWait: concurrency?.["8"]?.stream_ttft_s,
     four: c4?.median_wall_s, fourRound: fourRound(c4), tasks: quality?.passed, tasksOf: quality?.total, lookups: needles?.passed, lookupsOf: needles?.total,
-    ours: run.engine_vendor === "Enntity", stars: starsFor(run),
+    clock, ours: run.engine_vendor === "Enntity", stars: starsFor(run),
     nll: deltas.length ? Math.max(...deltas) : null,
     weights: servedWeights(run), badges: run.badges, temperature: run.fixed_temperature,
   };

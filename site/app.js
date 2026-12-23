@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=6";
-import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=4";
-import { drawWall } from "./wall.mjs?v=3";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=7";
+import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=5";
+import { drawWall } from "./wall.mjs?v=4";
 
 const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
 const $ = (id) => document.getElementById(id);
@@ -220,7 +220,7 @@ function drawTable({ model, tier, state: own, rows }, alone) {
     const open = e.id === state.run;
     return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place}</td>
       <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong>${note && ` <small>${esc(note)}</small>`}
-        <span class="chips">${e.ours ? '<b class="chip">Made by Enntity</b>' : ""}${awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)).join("")}${e.weights.unchanged ? chip("", "check", e.weights.label) : `<small>${esc(e.weights.label)}</small>`}${warnings.map((w) => chip("warn", "alert", w)).join("")}</span></button></th>
+        <span class="chips">${e.ours ? '<b class="chip">Made by Enntity</b>' : ""}${awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)).join("")}${e.weights.unchanged ? chip("", "check", e.weights.label) : ""}<small>${esc([e.weights.unchanged ? "" : e.weights.label, e.clock].filter(Boolean).join(" · "))}</small>${warnings.map((w) => chip("warn", "alert", w)).join("")}</span></button></th>
       ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
   }).join("");
   return `<section>
