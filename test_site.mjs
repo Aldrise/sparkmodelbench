@@ -391,14 +391,16 @@ test("a column sorts its best first, reverses, and keeps places and missing resu
   }
 });
 
-test("the best speed among ranked engines is marked, however the table is filtered", () => {
+test("the best speed among the engines ranked together is marked, whatever the search", () => {
   const cell = (rows, name) => rows.find((r) => r.engine.name === name).cells[COLUMNS.findIndex((c) => c.key === "decode_code")];
   const { rows } = boardView(small(scored("A", 90, 50), scored("B", 80, 100)), all).sections[0];
   assert.deepEqual([cell(rows, "A").best, cell(rows, "A").share, cell(rows, "B").best, cell(rows, "B").share], [false, 0.5, true, 1]);
   assert.equal(cell(boardView(small(scored("A", 90, 50)), all).sections[0].rows, "A").best, false);
   const old = boardView(small(scored("A", 90, 50), scored("B", 80, 100), scored("C", 70, 200, { is_current_best: false })), { ...all, older: true }).sections[0].rows;
   assert.deepEqual([cell(old, "B").best, cell(old, "C (archived)").best, cell(old, "C (archived)").share], [true, false, 1]);
-  assert.equal(cell(boardView(small(scored("A", 90, 50, exact), scored("B", 80, 100)), { ...all, unchanged: true }).sections[0].rows, "A").best, false);
+  const pair = small(scored("A", 90, 50, exact), scored("B", 80, 100), scored("C", 70, 40, exact));
+  assert.equal(cell(boardView(pair, { ...all, q: "A" }).sections[0].rows, "A").best, false);
+  assert.deepEqual(boardView(pair, { ...all, unchanged: true }).sections[0].rows.map((r) => [r.engine.name, cell([r], r.engine.name).best, cell([r], r.engine.name).share]), [["A", true, 1], ["C", false, 0.8]]);
 });
 
 const prizes = (b, over = {}) => Object.fromEntries(boardView(b, { ...all, ...over }).sections[0].rows.map((r) => [r.engine.name, [r.medal, ...r.awards.map((a) => a.label)]]));
@@ -412,13 +414,14 @@ test("medals go to the top three by SparkIndex, ties share one, and an engine wi
   assert.deepEqual(prizes(small(scored("A", 90, 50))).A[0], "");
 });
 
-test("award badges name the ranked engine that leads, and filters never hand them to another", () => {
+test("award badges name the engine that leads its category, and a search never hands them to another", () => {
   const tasks = (passed) => ({ passed, total: 12 }), over = (r, metrics) => ({ ...r, metrics: { ...r.metrics, ...metrics } });
   const a = over(scored("A", 90, 50), { quality: tasks(12), c4: { ...four(20, 1, 1, 1, 1), all_complete: true } });
   const b = over(scored("B", 80, 100, exact), { quality: tasks(11), c4: { ...four(30, 1, 1, 1, 1), all_complete: true } });
   const c = over(scored("C", 70, 40, exact), { quality: tasks(11), prefill: {} });
   assert.deepEqual(prizes(small(a, b, c)), { A: ["gold", "Every task passed", "Fastest 4 at once", "Fastest reader"], B: ["silver", "Best unchanged", "Fastest code", "Fastest reader"], C: ["bronze"] });
-  assert.deepEqual(prizes(small(a, b, c), { unchanged: true }), { B: ["silver", "Best unchanged", "Fastest code", "Fastest reader"], C: ["bronze"] });
+  assert.deepEqual(prizes(small(a, b, c), { q: "b" }), { B: ["silver", "Best unchanged", "Fastest code", "Fastest reader"] });
+  assert.deepEqual(prizes(small(a, b, c), { unchanged: true }), { B: ["gold", "Fastest code"], C: ["silver"] }, "Unchanged is its own contest");
   const cut = over(a, { c4: { ...four(20, 1, 1, 1, 1), all_complete: false } });
   assert.ok(Object.values(prizes(small(cut, b, c))).every((won) => !won.includes("Fastest 4 at once")), "replies that were cut short win nothing");
   const d = over(scored("D", 60, 60), {}), wild = over(scored("Wild", 95, 0), { decode: { code: { tokens_s: 900, gate_passed: 1, gate_total: 5 } }, prefill: { 32768: { cold_ttft_s: 1, cold_tokens_s: 99999, cold_cache_verified: false } } });
@@ -495,9 +498,23 @@ test("search needs every word and looks at engines, models, weights and setup", 
   assert.deepEqual(boardView(b, { ...all, unchanged: true }).sections[0].rows.map((r) => r.engine.name), ["Slow Engine"]);
 });
 
-test("filtering never changes an entry's place", () => {
-  const places = new Map(table().sections.flatMap((s) => s.rows.map((r) => [r.engine.id, r.place])));
-  for (const r of table("?weights=unchanged&view=leaderboard").sections.flatMap((s) => s.rows)) assert.equal(r.place, places.get(r.engine.id));
+test("a search never changes an entry's place, and no category changes its score", () => {
+  const rows = (q) => table(q).sections.flatMap((s) => s.rows), everyone = new Map(rows("").map((r) => [r.engine.id, r]));
+  for (const r of rows("?view=leaderboard&q=2200")) assert.deepEqual([r.place, r.medal, r.awards], [everyone.get(r.engine.id).place, everyone.get(r.engine.id).medal, everyone.get(r.engine.id).awards]);
+  for (const r of rows("?view=leaderboard&weights=unchanged")) assert.deepEqual([r.cells[0].text, r.overall], [everyone.get(r.engine.id).cells[0].text, everyone.get(r.engine.id).place === r.place ? "" : `#${everyone.get(r.engine.id).place} overall`]);
+});
+
+test("the Unchanged category ranks only unchanged engines, each table from first place", () => {
+  const { sections, tiers, models, older } = table("?view=leaderboard&weights=unchanged"), entries = current.filter((r) => r.badges.native);
+  assert.deepEqual(sections.flatMap(ids).sort(), entries.map((r) => r.id).sort());
+  for (const { rows } of sections) {
+    assert.deepEqual(rows.map((r) => r.place), rows.map((r) => 1 + rows.filter((x) => x.engine.index > r.engine.index).length));
+    assert.equal(rows[0].medal, rows.length > 1 ? "gold" : "");
+    assert.ok(rows.every((r) => r.awards.every((a) => a.label !== "Best unchanged")));
+  }
+  assert.equal(tiers[0].count, entries.length);
+  assert.ok(models.slice(1).every((m) => m.count > 0) && models.slice(1).every((m, i, a) => !i || a[i - 1].count >= m.count));
+  assert.equal(older.count, data.runs.filter((r) => !r.is_current_best && r.badges.native).length);
 });
 
 test("older versions join unranked and name what replaced them", () => {

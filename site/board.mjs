@@ -83,8 +83,9 @@ function sorted(engines, { sort, reverse }) {
   return [...engines].sort((a, b) => has(value(b)) - has(value(a)) || (has(value(a)) && flip * (value(a) - value(b))) || b.exact - a.exact);
 }
 
-// Medals, badges and marks compare every ranked engine in the table, so a filter never hands one to somebody else.
-function toSection({ model, tier, engines: ranked }, engines, state) {
+// Places, medals, badges and marks compare every ranked engine in the category, so a search never hands one to somebody else.
+function toSection({ model, tier, engines: everyone }, engines, state) {
+  const ranked = everyone.filter((e) => inCategory(e, state)), placeIn = (list, engine) => 1 + list.filter((e) => e.index > engine.index).length;
   const contested = ranked.length > 1, unchanged = ranked.filter((e) => e.weights.unchanged);
   const best = COLUMNS.map((c) => { const all = ranked.filter((e) => !unsound(e, c.field)).map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
   const leads = (e, i) => !e.archived && !unsound(e, COLUMNS[i].field) && has(best[i]) && COLUMNS[i].value(e) === best[i];
@@ -96,10 +97,10 @@ function toSection({ model, tier, engines: ranked }, engines, state) {
   return {
     model, tier, state: { ...state, model, tier, run: null },
     rows: sorted(engines, state).map((engine) => {
-      const place = engine.archived ? "–" : 1 + ranked.filter((e) => e.index > engine.index).length;
+      const place = engine.archived ? "–" : placeIn(ranked, engine), among = placeIn(everyone, engine);
       return {
         engine, place, medal: (contested && MEDALS[place]) || "", awards: awards(engine), warnings: warningsFor(engine), parts: partsOf(engine),
-        note: engine.variant === model ? "" : engine.variant,
+        overall: engine.archived || among === place ? "" : `#${among} overall`, note: engine.variant === model ? "" : engine.variant,
         cells: COLUMNS.map((c, i) => {
           const value = c.value(engine);
           if (!has(value)) return { text: "–", best: false };
@@ -110,10 +111,13 @@ function toSection({ model, tier, engines: ranked }, engines, state) {
   };
 }
 
+// Unchanged is a category with its own places, not a filter.
+const inCategory = (e, { unchanged }) => !unchanged || e.weights.unchanged;
+
 export function boardView(board, state) {
-  const { model, tier, q, unchanged, older } = state;
-  const listed = [...board.byId.values()].filter((e) => older || !e.archived), words = q.toLowerCase().split(/\s+/);
-  const found = listed.filter((e) => (!unchanged || e.weights.unchanged) && words.every((w) => (w === "capped" ? e.words.includes("mhz cap") : e.words.includes(w))));
+  const { model, tier, q, older } = state;
+  const category = [...board.byId.values()].filter((e) => inCategory(e, state)), listed = category.filter((e) => older || !e.archived), words = q.toLowerCase().split(/\s+/);
+  const found = listed.filter((e) => words.every((w) => (w === "capped" ? e.words.includes("mhz cap") : e.words.includes(w))));
   const within = (engines, m, t) => engines.filter((e) => (!m || e.model === m) && (!t || e.tier === t));
   const tab = (label, m, t, current) => ({ label, current, count: within(found, m, t).length, state: { ...state, model: m, tier: t, run: null } });
   const tiers = [...new Set(board.groups.map((g) => g.tier))].sort(), size = (m) => within(listed, m, null).length;
@@ -122,7 +126,7 @@ export function boardView(board, state) {
     // Choosing a tier the model isn't tested on shows every model there, rather than nothing.
     tiers: [tab("All", model, null, !tier), ...tiers.map((t) => tab(sparks(t), within(listed, model, t).length ? model : null, t, t === tier))],
     models: [tab("All models", null, tier, !model), ...models.filter((m) => m === model || within(listed, m, tier).length).map((m) => tab(m, m, tier, m === model))],
-    older: { count: within([...board.byId.values()].filter((e) => e.archived), model, tier).length, state: { ...state, older: !older, run: null } },
+    older: { count: within(category.filter((e) => e.archived), model, tier).length, state: { ...state, older: !older, run: null } },
     sections: models.flatMap((m) => tiers.map((t) => ({ group: board.groups.find((g) => g.model === m && g.tier === t), engines: within(within(found, model, tier), m, t) })))
       .filter(({ engines }) => engines.length).map(({ group, engines }) => toSection(group, engines, state)),
   };
