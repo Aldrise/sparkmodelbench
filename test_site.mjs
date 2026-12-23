@@ -312,9 +312,9 @@ const table = (query = "") => boardView(board, readBoard(query, board));
 const all = readBoard("", board), current = data.runs.filter((r) => r.is_current_best);
 const ids = (section) => section.rows.map((r) => r.engine.id);
 
-test("links shared from the old page open the leaderboard, new pick links and the bare page do not", () => {
-  for (const q of ["?model=Qwen3.8-Flash-Next", "?tier=tp2-256gb&model=GLM-5.3-Flash", "?run=" + data.runs[0].id, "?sort=c8_agg", "?q=vllm", "?history=1", "?hardware=DGX+Spark", "?view=leaderboard", "?view=leaderboard&tier=tp4"]) assert.equal(opensBoard(q), true, q);
-  for (const q of ["", "?utm_source=x", "?model=GLM-5.3-Flash&tier=tp2", "?model=GLM-5.3-Flash&tier=tp2&run=x&left=y&weights=unchanged"]) assert.equal(opensBoard(q), false, q);
+test("the bare page and links shared from the old page open the leaderboard, pick links open the pick", () => {
+  for (const q of ["", "?utm_source=x", "?model=Qwen3.8-Flash-Next", "?tier=tp2-256gb&model=GLM-5.3-Flash", "?run=" + data.runs[0].id, "?sort=c8_agg", "?q=vllm", "?history=1", "?hardware=DGX+Spark", "?view=leaderboard", "?view=leaderboard&tier=tp4"]) assert.equal(opensBoard(q), true, q);
+  for (const q of ["?view=pick", "?model=GLM-5.3-Flash&tier=tp2", "?model=GLM-5.3-Flash&tier=tp2&run=x&left=y&weights=unchanged"]) assert.equal(opensBoard(q), false, q);
   for (const { model, tier } of board.groups) assert.equal(opensBoard(writeLink({ ...open(""), model, tier })), false);
 });
 

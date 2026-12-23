@@ -24,13 +24,12 @@ const part = (n, of) => (of ? n / of : null);
 
 /* Links. Every link shared from the original page keeps working, and opens here. */
 
-const OLD_NAMES = ["model", "family", "tier", "run", "q", "search", "sort", "history", "hardware", "precision", "fidelity", "chart", "charts"];
 const OLD_FILTERS = { lossy: "drift", yellow: "drift", red: "drift", incomplete: "incomplete", "fixed-temp": "temp" };
 
-// Links to the pick always name a tier such as tp4. The original page wrote tp4-512gb or left it out.
+// The page opens on the leaderboard. Links to the pick name a tier such as tp4. The original page wrote tp4-512gb or left it out.
 export function opensBoard(search) {
   const params = new URLSearchParams(search);
-  return params.get("view") === "leaderboard" || (!/^tp\d$/.test(params.get("tier")) && OLD_NAMES.some((name) => params.has(name)));
+  return params.has("view") ? params.get("view") !== "pick" : !/^tp\d$/.test(params.get("tier"));
 }
 
 // A model's name or part of it. A variant such as LingSante, or a family such as Qwen, becomes a search.

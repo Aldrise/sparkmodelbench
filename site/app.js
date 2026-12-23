@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=5";
-import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=2";
+import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=3";
 import { drawWall } from "./wall.mjs?v=2";
 
 const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
@@ -11,7 +11,7 @@ const still = matchMedia("(prefers-reduced-motion: reduce)");
 let board, state, now;
 let showAll = false, onBoard = false;
 const expanded = new Set(); // tables showing every row
-const last = { toPick: "?", toBoard: "?view=leaderboard" }; // so switching views returns to where you were
+const last = { toBoard: "?", toPick: "?view=pick" }; // so switching views returns to where you were
 
 /* The question */
 

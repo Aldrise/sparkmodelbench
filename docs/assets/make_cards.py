@@ -790,6 +790,7 @@ body { zoom: 1.3; overflow: hidden; }
 .views, .nav, .icon, .filters, .list-head a[href*="tier=tp"]:not([data-key]) { display: none; }
 #board section { padding: 14px 18px 0; }
 section::before { mask: none; }
+.board .row > * { padding-block: 7px; }
 .board :is(th, td):is(:nth-child(5), :nth-child(6), :nth-child(9), :nth-child(10), :nth-child(12)) { display: none; }
 """
 
