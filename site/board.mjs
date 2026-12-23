@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { badgeWords, cautionsFor, has, one, seconds, signed, slug, sparks, whole } from "./picks.mjs?v=4";
+import { cautionsFor, has, one, seconds, signed, slug, sparks, warningsFor, whole } from "./picks.mjs?v=5";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
+// part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins.
 export const COLUMNS = [
   { key: "composite", about: "Full score: speed, accuracy and long context together", label: "SparkIndex", unit: "of 100", mark: true, value: (e) => e.exact, show: (e) => one(e.index) },
-  { key: "quality", about: "Agent tasks passed", label: "Tasks", unit: "passed", value: (e) => part(e.tasks, e.tasksOf), show: (e) => `${e.tasks}/${e.tasksOf}` },
-  { key: "needles", about: "Facts found in 16K to 128K of context", label: "Lookups", unit: "correct", value: (e) => part(e.lookups, e.lookupsOf), show: (e) => `${e.lookups}/${e.lookupsOf}` },
-  { key: "fidelity_nll", about: "How much harder it finds a fixed text to predict than the reference does. Full marks at +0.015 or less", label: "NLL", unit: "vs reference", lower: true, value: (e) => e.nll, show: (e) => signed(e.nll) },
-  { key: "c4_wall", about: "Time to finish four 16K prompts that arrive a second apart", label: "4 at once", unit: "seconds", lower: true, mark: true, value: (e) => e.four, show: (e) => seconds(e.four) + (e.cutShort ? "*" : "") },
-  { key: "decode_code", about: "Writing code for one person", label: "Code", unit: "tok/s", mark: true, bar: true, value: (e) => e.code, show: (e) => one(e.code) },
-  { key: "decode_prose", about: "Writing prose for one person", label: "Prose", unit: "tok/s", mark: true, bar: true, value: (e) => e.prose, show: (e) => one(e.prose) },
-  { key: "decode_structured", about: "Writing structured output for one person", label: "Structured", unit: "tok/s", mark: true, bar: true, value: (e) => e.structured, show: (e) => one(e.structured) },
-  { key: "prefill_32k", about: "Reading a new 32K-token prompt", label: "Reads 32K", unit: "tok/s", mark: true, bar: true, value: (e) => e.read, show: (e) => whole(e.read) },
-  { key: "replay_32k", about: "Wait for the first token when the same 32K prompt is sent again", label: "Replay", unit: "seconds", lower: true, mark: true, value: (e) => e.again, show: (e) => seconds(e.again) },
-  { key: "c8_agg", about: "Eight short requests together, combined", label: "8 at once", unit: "total tok/s", mark: true, bar: true, value: (e) => e.eight, show: (e) => one(e.eight) },
+  { key: "quality", part: "quality", about: "Agent tasks passed", label: "Tasks", unit: "passed", value: (e) => part(e.tasks, e.tasksOf), show: (e) => `${e.tasks}/${e.tasksOf}` },
+  { key: "needles", part: "fidelity", about: "Facts found in 16K to 128K of context", label: "Lookups", unit: "correct", value: (e) => part(e.lookups, e.lookupsOf), show: (e) => `${e.lookups}/${e.lookupsOf}` },
+  { key: "fidelity_nll", part: "fidelity", about: "How much harder it finds a fixed text to predict than the reference does. Full marks at +0.015 or less", label: "NLL", unit: "vs reference", lower: true, value: (e) => e.nll, show: (e) => signed(e.nll) },
+  { key: "c4_wall", part: "c4", award: "Fastest 4 at once", about: "Time to finish four 16K prompts that arrive a second apart", label: "4 at once", unit: "seconds", lower: true, mark: true, value: (e) => e.four, show: (e) => seconds(e.four) + (e.cutShort ? "*" : "") },
+  { key: "decode_code", part: "decode", award: "Fastest code", about: "Writing code for one person", label: "Code", unit: "tok/s", mark: true, bar: true, value: (e) => e.code, show: (e) => one(e.code) },
+  { key: "decode_prose", part: "decode", about: "Writing prose for one person", label: "Prose", unit: "tok/s", mark: true, bar: true, value: (e) => e.prose, show: (e) => one(e.prose) },
+  { key: "decode_structured", part: "decode", about: "Writing structured output for one person", label: "Structured", unit: "tok/s", mark: true, bar: true, value: (e) => e.structured, show: (e) => one(e.structured) },
+  { key: "prefill_32k", part: "prefill", award: "Fastest reader", about: "Reading a new 32K-token prompt", label: "Reads 32K", unit: "tok/s", mark: true, bar: true, value: (e) => e.read, show: (e) => whole(e.read) },
+  { key: "replay_32k", part: "prefill", about: "Wait for the first token when the same 32K prompt is sent again", label: "Replay", unit: "seconds", lower: true, mark: true, value: (e) => e.again, show: (e) => seconds(e.again) },
+  { key: "c8_agg", part: "concurrency", award: "Fastest 8 at once", about: "Eight short requests together, combined", label: "8 at once", unit: "total tok/s", mark: true, bar: true, value: (e) => e.eight, show: (e) => one(e.eight) },
 ];
-const PILLARS = [["quality", "Agent tasks", 25], ["fidelity", "Lookups and predictions", 20], ["c4", "Four long requests", 20], ["prefill", "Reading prompts", 15], ["decode", "Writing", 12], ["concurrency", "Many requests", 8]];
+const PARTS = [["quality", "Agent tasks", 25], ["fidelity", "Lookups and predictions", 20], ["c4", "Four long requests", 20], ["prefill", "Reading prompts", 15], ["decode", "Writing", 12], ["concurrency", "Many requests", 8]];
+const MEDALS = ["", "gold", "silver", "bronze"];
 
 const part = (n, of) => (of ? n / of : null);
 
@@ -82,20 +84,31 @@ function sorted(engines, { sort, reverse }) {
   return [...engines].sort((a, b) => has(value(b)) - has(value(a)) || (has(value(a)) && flip * (value(a) - value(b))) || b.exact - a.exact);
 }
 
+// Medals, badges and marks compare every ranked engine in the table, so a filter never hands one to somebody else.
 function toSection({ model, tier, engines: ranked }, engines, state) {
-  const measured = COLUMNS.map((c) => engines.map(c.value).filter(has));
+  const contested = ranked.length > 1, unchanged = ranked.filter((e) => e.weights.unchanged);
+  const best = COLUMNS.map((c) => { const all = ranked.map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
+  const leads = (e, i) => !e.archived && has(best[i]) && COLUMNS[i].value(e) === best[i];
+  const awards = (e) => (e.archived ? [] : [
+    unchanged.length < ranked.length && e.weights.unchanged && e.exact === Math.max(...unchanged.map((x) => x.exact)) && { label: "Best unchanged", about: "Highest score here with its weights unchanged" },
+    e.tasksOf > 0 && e.tasks === e.tasksOf && { label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
+    // A time with replies cut short stays marked, but wins no badge.
+    ...COLUMNS.map((c, i) => c.award && leads(e, i) && !(c.key === "c4_wall" && e.cutShort) && { label: c.award, about: `${c.about}. ${c.show(e)}, the best of ${ranked.length} engines here`, part: c.part }),
+  ].filter(Boolean));
   return {
     model, tier, state: { ...state, model, tier, run: null },
-    rows: sorted(engines, state).map((engine) => ({
-      engine, place: engine.archived ? "–" : 1 + ranked.filter((e) => e.index > engine.index).length,
-      note: [engine.variant === model ? "" : engine.variant, badgeWords(engine)].filter(Boolean).join(" · "),
-      cells: COLUMNS.map((c, i) => {
-        const value = c.value(engine);
-        if (!has(value)) return { text: "–", best: false };
-        const best = (c.lower ? Math.min : Math.max)(...measured[i]);
-        return { text: c.show(engine), best: Boolean(c.mark) && engines.length > 1 && value === best, ...(c.bar && { share: value / best }) };
-      }),
-    })),
+    rows: sorted(engines, state).map((engine) => {
+      const place = engine.archived ? "–" : 1 + ranked.filter((e) => e.index > engine.index).length;
+      return {
+        engine, place, medal: (contested && MEDALS[place]) || "", awards: awards(engine), warnings: warningsFor(engine), parts: partsOf(engine),
+        note: engine.variant === model ? "" : engine.variant,
+        cells: COLUMNS.map((c, i) => {
+          const value = c.value(engine);
+          if (!has(value)) return { text: "–", best: false };
+          return { text: c.show(engine), best: Boolean(c.mark) && leads(engine, i), ...(c.bar && { share: Math.min(1, value / (best[i] ?? value)) }) };
+        }),
+      };
+    }),
   };
 }
 
@@ -105,7 +118,8 @@ export function boardView(board, state) {
   const found = listed.filter((e) => (!unchanged || e.weights.unchanged) && words.every((w) => (w === "capped" ? e.words.includes("mhz cap") : e.words.includes(w))));
   const within = (engines, m, t) => engines.filter((e) => (!m || e.model === m) && (!t || e.tier === t));
   const tab = (label, m, t, current) => ({ label, current, count: within(found, m, t).length, state: { ...state, model: m, tier: t, run: null } });
-  const tiers = [...new Set(board.groups.map((g) => g.tier))].sort(), models = [...new Set(board.groups.map((g) => g.model))].sort((a, b) => a.localeCompare(b));
+  const tiers = [...new Set(board.groups.map((g) => g.tier))].sort(), size = (m) => within(listed, m, null).length;
+  const models = [...new Set(board.groups.map((g) => g.model))].sort((a, b) => size(b) - size(a) || a.localeCompare(b));
   return {
     // Choosing a tier the model isn't tested on shows every model there, rather than nothing.
     tiers: [tab("All", model, null, !tier), ...tiers.map((t) => tab(sparks(t), within(listed, model, t).length ? model : null, t, t === tier))],
@@ -116,11 +130,13 @@ export function boardView(board, state) {
   };
 }
 
+const partsOf = (e) => PARTS.map(([key, label, max]) => ({ key, label, max, points: one(e.pillars[key]), share: e.pillars[key] / max }));
+
 // What opens under a row.
 export function details(board, e) {
   const versions = [...board.byId.values()].filter((x) => x.package === e.package && x.model === e.model && x.tier === e.tier);
   return {
-    points: PILLARS.map(([key, label, max]) => ({ label, max, points: one(e.pillars[key]), share: e.pillars[key] / max })),
+    points: partsOf(e),
     setup: [e.full, e.variant === e.model ? "" : e.variant, e.setup, e.context ? `${whole(e.context)} token context` : ""].filter(Boolean),
     cautions: [...cautionsFor(e), ...(e.cutShort ? ["* In the four-request test, some replies ended without a complete visible answer."] : [])],
     notes: [e.detail, e.notes].filter(Boolean),

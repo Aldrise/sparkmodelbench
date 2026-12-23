@@ -70,7 +70,17 @@ The interactive leaderboard at [enntity.github.io/sparkmodelbench](https://ennti
 
 SparkIndex places are set within each model family and hardware tier. Each package competes with its best run. Equal scores share a place, so a tie for second gives both runs second place and the next run ranks fourth. The page opens on a picker that shows this ranking for one model. Choosing a use, such as writing code, ranks the same engines by that one measurement instead and says where the pick places overall.
 
-**Leaderboard** shows every engine, in one table per model and hardware tier. Choose a tier or model, sort by any column, search, limit it to unchanged weights, or include older versions. None of these change a place. Select a row for its score breakdown, setup, receipts and earlier versions. Links open the leaderboard by model, tier and run: `?model=Qwen3.8-Flash-Next`, `?tier=tp2-256gb`, `?run=<slug>`. A run link also opens archived runs. Links shared from earlier versions of the page still work.
+**Leaderboard** shows every engine, in one table per model and hardware tier. Choose a tier or model, sort by any column, search, limit it to unchanged weights, or include older versions. None of these change a place, a medal or a badge. Select a row for its score breakdown, setup, receipts and earlier versions. Links open the leaderboard by model, tier and run: `?model=Qwen3.8-Flash-Next`, `?tier=tp2-256gb`, `?run=<slug>`. A run link also opens archived runs. Links shared from earlier versions of the page still work.
+
+Gold, silver and bronze mark SparkIndex places 1, 2 and 3 in a table with at least two engines. Ties share a medal. Badges add no points and compare every ranked engine in the table:
+
+| Badge | Who gets it |
+|---|---|
+| **Fastest code**, **Fastest reader**, **Fastest 4 at once**, **Fastest 8 at once** | The best code decode speed, cold 32K prefill speed, staggered C4 time and eight-request throughput, where at least two engines were measured. A C4 time with replies cut short wins no badge. |
+| **Best unchanged** | The highest SparkIndex among engines that serve their weights unchanged, where the table also has engines that don't. |
+| **Every task passed** | Any engine that passed every agent task. |
+
+Colors follow the six parts of the score, in the bar under each SparkIndex and in the columns. `python3 docs/assets/make_cards.py` photographs the leaderboard for the social preview image.
 
 The page replays two races from the receipts, one after the other. In the first, each engine reads a cold 32K-token prompt and writes 400 tokens of code, using its measured time to first token and code decode speed. The second is the staggered C4 lane: it replays the measured round behind the published median, with each request's recorded first token and the round's recorded finish. Receipts don't record a finish for each request, so the replay gives all four one even pace. A race that would run longer than 15 seconds plays faster, and the page states the speed. Choosing a use such as writing code changes the first race to match it. Click either engine's name to race a different one. `?left=<slug>&run=<slug>` links to that pairing.
 

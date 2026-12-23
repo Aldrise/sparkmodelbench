@@ -7,7 +7,7 @@ export const has = (v) => v !== null && v !== undefined;
 const fixed = (digits) => (v) => v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 export const one = fixed(1);
 export const whole = fixed(0);
-export const seconds = (v) => fixed(v < 1 ? 2 : 1)(v) + " s";
+export const seconds = (v) => (v < 0.005 ? "<0.01" : fixed(v < 1 ? 2 : 1)(v)) + " s";
 export const signed = (v) => (Math.abs(v) < 0.0005 ? "" : v > 0 ? "+" : "−") + Math.abs(v).toFixed(3);
 export const slug = (v) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
@@ -261,9 +261,8 @@ export function cautionsFor(e) {
   return out;
 }
 
-export const badgeWords = (e) => [
-  e.badges.lossy && "Predictions drift", e.badges.incomplete && "Incomplete", has(e.temperature) && `Temp ${one(e.temperature)}`,
-].filter(Boolean).join(", ");
+export const warningsFor = (e) => [e.badges.lossy && "Predictions drift", e.badges.incomplete && "Incomplete", has(e.temperature) && `Temp ${one(e.temperature)}`].filter(Boolean);
+export const badgeWords = (e) => warningsFor(e).join(", ");
 
 export function view(board, state) {
   const { model, tier, use } = state, { value, show, max, head, label } = USES[use];

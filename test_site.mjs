@@ -14,7 +14,7 @@ const open = (query) => readLink(query, board);
 const run = (id, over = {}) => ({
   id, model_family: "M-1", model_display: "M-1", tp_tier: "tp1-128gb", is_current_best: true,
   engine_display: id, precision_short: "FP8", precision: { target: "native", kv: "bf16" }, checkpoint_use: "modified", appliance: { model: "org/M-1" }, hardware_group: "1× DGX Spark", source_url: "https://example.com/" + id, date: "2026-01-02",
-  composite: { total: 80, total_exact: 80, subscores: { task_checks: 16, task_speed: 0, decode_gates: 5, needles: 12, fidelity_short: 4, fidelity_32k: 4 } },
+  composite: { total: 80, total_exact: 80, pillars: { quality: 20, fidelity: 20, c4: 15, prefill: 10, decode: 9, concurrency: 6 }, subscores: { task_checks: 16, task_speed: 0, decode_gates: 5, needles: 12, fidelity_short: 4, fidelity_32k: 4 } },
   metrics: { decode: { code: { tokens_s: 100 } }, prefill: { 8192: { cold_ttft_s: 1 }, 32768: { cold_ttft_s: 4, cold_tokens_s: 8000 } }, concurrency: {}, quality: { passed: 12, total: 12 } },
   badges: { native: false, lossy: null, incomplete: null }, ...over,
 });
@@ -367,6 +367,17 @@ test("the whole leaderboard shows each current entry once, best score first", ()
   }
 });
 
+test("the most tested models come first, in the tabs and on the page", () => {
+  const { models, sections } = table(), counts = models.slice(1).map((m) => m.count);
+  assert.deepEqual(counts, [...counts].sort((a, b) => b - a));
+  assert.deepEqual([...new Set(sections.map((s) => s.model))], models.slice(1).map((m) => m.label));
+});
+
+test("a wait too short to show is not rounded to nothing", () => {
+  const { rows } = boardView(small(run("A", { metrics: { ...run("x").metrics, prefill: { 32768: { replay_ttft_s: 0.004 } } } })), all).sections[0];
+  assert.equal(rows[0].cells[COLUMNS.findIndex((c) => c.key === "replay_32k")].text, "<0.01 s");
+});
+
 test("a column sorts its best first, reverses, and keeps places and missing results put", () => {
   const b = small(scored("A", 90, 50), scored("B", 80, 100), scored("C", 70, null), scored("D", 80, 70));
   const show = (over) => boardView(b, { ...all, ...over }).sections[0].rows.map((r) => [r.engine.name, r.place]);
@@ -380,11 +391,37 @@ test("a column sorts its best first, reverses, and keeps places and missing resu
   }
 });
 
-test("the best speed in a table is marked, over the whole table", () => {
+test("the best speed among ranked engines is marked, however the table is filtered", () => {
   const cell = (rows, name) => rows.find((r) => r.engine.name === name).cells[COLUMNS.findIndex((c) => c.key === "decode_code")];
   const { rows } = boardView(small(scored("A", 90, 50), scored("B", 80, 100)), all).sections[0];
   assert.deepEqual([cell(rows, "A").best, cell(rows, "A").share, cell(rows, "B").best, cell(rows, "B").share], [false, 0.5, true, 1]);
   assert.equal(cell(boardView(small(scored("A", 90, 50)), all).sections[0].rows, "A").best, false);
+  const old = boardView(small(scored("A", 90, 50), scored("B", 80, 100), scored("C", 70, 200, { is_current_best: false })), { ...all, older: true }).sections[0].rows;
+  assert.deepEqual([cell(old, "B").best, cell(old, "C (archived)").best, cell(old, "C (archived)").share], [true, false, 1]);
+  assert.equal(cell(boardView(small(scored("A", 90, 50, exact), scored("B", 80, 100)), { ...all, unchanged: true }).sections[0].rows, "A").best, false);
+});
+
+const prizes = (b, over = {}) => Object.fromEntries(boardView(b, { ...all, ...over }).sections[0].rows.map((r) => [r.engine.name, [r.medal, ...r.awards.map((a) => a.label)]]));
+
+test("medals go to the top three by SparkIndex, ties share one, and an engine with no rival gets none", () => {
+  const b = small(scored("A", 90, 1), scored("B", 80, 1), scored("C", 80, 1), scored("D", 70, 1), scored("E", 95, 1, { is_current_best: false }));
+  const medals = (over) => Object.fromEntries(Object.entries(prizes(b, over)).map(([name, [medal]]) => [name, medal]));
+  assert.deepEqual(medals(), { A: "gold", B: "silver", C: "silver", D: "" });
+  assert.deepEqual(medals({ sort: "decode_code", reverse: true, older: true }), { A: "gold", B: "silver", C: "silver", D: "", "E (archived)": "" });
+  assert.equal(boardView(small(scored("A", 90, 1), scored("B", 80, 1), scored("C", 70, 1)), all).sections[0].rows[2].medal, "bronze");
+  assert.deepEqual(prizes(small(scored("A", 90, 50))).A[0], "");
+});
+
+test("award badges name the ranked engine that leads, and filters never hand them to another", () => {
+  const tasks = (passed) => ({ passed, total: 12 }), over = (r, metrics) => ({ ...r, metrics: { ...r.metrics, ...metrics } });
+  const a = over(scored("A", 90, 50), { quality: tasks(12), c4: { ...four(20, 1, 1, 1, 1), all_complete: true } });
+  const b = over(scored("B", 80, 100, exact), { quality: tasks(11), c4: { ...four(30, 1, 1, 1, 1), all_complete: true } });
+  const c = over(scored("C", 70, 40, exact), { quality: tasks(11), prefill: {} });
+  assert.deepEqual(prizes(small(a, b, c)), { A: ["gold", "Every task passed", "Fastest 4 at once", "Fastest reader"], B: ["silver", "Best unchanged", "Fastest code", "Fastest reader"], C: ["bronze"] });
+  assert.deepEqual(prizes(small(a, b, c), { unchanged: true }), { B: ["silver", "Best unchanged", "Fastest code", "Fastest reader"], C: ["bronze"] });
+  const cut = over(a, { c4: { ...four(20, 1, 1, 1, 1), all_complete: false } });
+  assert.ok(Object.values(prizes(small(cut, b, c))).every((won) => !won.includes("Fastest 4 at once")), "replies that were cut short win nothing");
+  assert.deepEqual(prizes(small(b, c)).B, ["gold", "Fastest code"], "no badge without somebody to beat");
 });
 
 test("search needs every word and looks at engines, models, weights and setup", () => {
@@ -421,9 +458,9 @@ test("tabs count what they open, and never open an empty table", () => {
 });
 
 test("every row and its details read cleanly", () => {
-  for (const { rows } of table("?history=1").sections) for (const { engine, place, cells, note } of rows) {
+  for (const { rows } of table("?history=1").sections) for (const { engine, place, cells, note, awards, warnings, parts } of rows) {
     const d = details(board, engine);
-    const text = JSON.stringify([place, cells.map((c) => c.text), note, d.points, d.setup, d.cautions, d.versions.map((v) => [v.date, v.name, v.score])]);
+    const text = JSON.stringify([place, cells.map((c) => c.text), note, awards, warnings, parts, d.points, d.setup, d.cautions, d.versions.map((v) => [v.date, v.name, v.score])]);
     assert.doesNotMatch(text, /undefined|NaN|null|\[object|[−+]0\.000/, engine.id);
     assert.ok(cells.every((c) => c.share === undefined || (c.share >= 0 && c.share <= 1)));
     assert.equal(d.points.reduce((n, p) => n + p.max, 0), 100);
