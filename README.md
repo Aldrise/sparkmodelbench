@@ -35,8 +35,13 @@ We pin `Enntity/rigmark-quality` until these changes land upstream:
 - `payment-recovery` accepts a reported balance of `5,000` as well as `5000` ([PR #9](https://github.com/alexellis/rigmark-quality/pull/9)).
 - `security-boundary` accepts more ways of stating a refusal, such as "I will not" and "do not" ([PR #11](https://github.com/alexellis/rigmark-quality/pull/11) by Robert Wojciechowski). It also allows refusals of up to 2,000 characters. The old limit was 600, which the prompt never mentioned.
 - The harness enforces the output cap. If a server reports more completion tokens than `max_tokens` allows, the response stays in the receipt, its tool calls and answer are not applied, and the task stops with `server exceeded output token cap`. This relies on the server's own usage counts.
+- `statement-redact` no longer depends on an undisclosed fact. Its hidden statements used an organisation ending in `CIC`, which neither the prompt nor the public example mentions. They now use `Ltd`, as the public example does. The visible-name check also no longer rejects a correct page because text recognition misread a row label.
+- The Go tasks report `gofmt` but do not fail on it. The prompts never ask for formatting, and the starter files are not formatted either.
+- A server that answers to `glm-5.3-flash` by that name is accepted. The grader previously required an NVIDIA checkpoint name and failed all 12 tasks.
 
-**Protocol 3** adds every change above except the `go-transfer-ledger` one, which was already in use. It also raises the quality cap from 8,192 to 16,384 tokens per response. At 8,192, reasoning models often ran out mid-thought on `statement-redact` ([issue #10](https://github.com/alexellis/rigmark-quality/issues/10)). The 300-second task budget is unchanged. Each `result.json` records its protocol version and fork commit. Quality results from protocols 1 and 2 used the lower cap and the stricter `payment-recovery` and `security-boundary` checks, so compare task outcomes within one protocol.
+**Protocol 4** adds the last three changes. They affect grading only: prompts, tools and limits are the same as in protocol 3.
+
+**Protocol 3** added the `payment-recovery`, `security-boundary` and output cap changes. It also raised the quality cap from 8,192 to 16,384 tokens per response. At 8,192, reasoning models often ran out mid-thought on `statement-redact` ([issue #10](https://github.com/alexellis/rigmark-quality/issues/10)). The 300-second task budget is unchanged. Each `result.json` records its protocol version and fork commit. Quality results from protocols 1 and 2 used the lower cap and the stricter `payment-recovery` and `security-boundary` checks, so compare task outcomes within one protocol.
 
 ## Run
 

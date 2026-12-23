@@ -126,7 +126,7 @@ class ProtocolTest(unittest.TestCase):
     def test_protocol_defaults_include_quality_12_fidelity_and_needles(self):
         root = Path(__file__).resolve().parent
         plan = json.loads((root / "protocol.json").read_text())
-        self.assertEqual(plan["version"], 3)
+        self.assertEqual(plan["version"], 4)
         self.assertEqual(plan["task_output_cap"], 16384)
         self.assertEqual(len(plan["quality_tasks"]), 12)
         self.assertNotIn("arkade-add", plan["quality_tasks"])
