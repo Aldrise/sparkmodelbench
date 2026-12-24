@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import sys
 
+from leaderboard import capabilities
 from card import render
 from fidelity import measure_fidelity
 from field_guide import capture
@@ -44,9 +45,19 @@ def main():
     p.add_argument("--lanes", nargs="+", choices=["decode", "prefill", "c4", "quality", "needles", "fidelity", "concurrency"],
                    default=["decode", "prefill", "c4", "quality", "needles", "fidelity"],
                    help="concurrency (RigMark's 1/2/4/8-request sweep) runs only when named")
+    p.add_argument("--capabilities", choices=sorted(capabilities.PROFILES), metavar="PROFILE",
+                   help="probe the named profile after the measured lanes, on the same server")
+    p.add_argument("--build-revision", help="exact package commit or artifact digest for the capability receipt")
+    p.add_argument("--skip-feature", action="append", default=[], help="omit an unavailable or separately tested probe")
+    p.add_argument("--supplement-result", type=Path, help="only collect probes for an existing result, in a fresh output folder")
     args = p.parse_args()
+    if args.capabilities:
+        if not args.build_revision or set(args.skip_feature) - set(capabilities.PROFILES[args.capabilities]["requires"]):
+            p.error("supply --build-revision and skip only features in the profile")
+    elif args.supplement_result or args.skip_feature or args.build_revision:
+        p.error("specify --capabilities PROFILE")
     dirty = subprocess.check_output(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
-                                     "run.py", "protocol.json", "field_guide.py",
+                                     "run.py", "leaderboard/capabilities.py", "leaderboard/capability_profiles.json", "protocol.json", "field_guide.py",
                                      "fidelity.py", "needles.py", "fidelity_corpus.json"])
     if dirty:
         p.error("commit changes to measured workload files before starting a run")
@@ -67,6 +78,15 @@ def main():
     client = bench.Client(base, key, 1800)
     prompts, _ = bench.load_prompts(PERF / "prompts.json")
     out = args.out.resolve()
+    if args.supplement_result:
+        raw = args.supplement_result.read_bytes()
+        prior = json.loads(raw)
+        if prior["model"] != args.model or prior["appliance"] != meta:
+            p.error("supplement must use identical model and appliance metadata")
+        out.mkdir(parents=True, exist_ok=False)
+        write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
+              raw, args.build_revision, args.skip_feature))
+        return 0
     out.mkdir(parents=True, exist_ok=False)
     trial = args.trial or secrets.token_hex(12)
     result = {"suite": revision(ROOT), "protocol": PLAN, "upstreams": pins,
@@ -177,6 +197,9 @@ def main():
             result["errors"][lane] = str(exc)
             print(f"{lane} failed: {exc}", file=sys.stderr, flush=True)
         write(summary, result)
+    if args.capabilities:
+        write(out / "capabilities.json", capabilities.capture(client, args.model, args.capabilities,
+              summary.read_bytes(), args.build_revision, args.skip_feature))
     (out / "CARD.md").write_text(render(result))
     files = sorted(f for f in out.rglob("*") if f.is_file())
     (out / "SHA256SUMS").write_text("".join(

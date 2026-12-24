@@ -17,6 +17,75 @@ from needles import grade_answer, run_needles
 
 
 class ProtocolTest(unittest.TestCase):
+    def test_capability_probes_require_bound_review(self):
+        from unittest.mock import patch
+        from leaderboard import capabilities as cap
+
+        class Client:
+            def json(self, path, payload):
+                if path == "/v1/completions":
+                    return {"choices": [{}], "usage": {"prompt_tokens": len(payload["prompt"]), "completion_tokens": 1}}
+                messages = payload["messages"]
+                prompt = messages[0]["content"]
+                msg = {"role": "assistant"}
+                if isinstance(prompt, list):
+                    msg["content"] = next(c for c in cap.COLORS if cap.image_url(c) == prompt[1]["image_url"]["url"])
+                elif "tools" in payload:
+                    if len(messages) == 1:
+                        fn = {"name": "lookup", "arguments": json.dumps({"key": prompt.split()[4].strip(".")})}
+                        msg["tool_calls"] = [{"type": "function", "id": "123", "function": fn}]
+                    else:
+                        msg["content"] = messages[-1]["content"]
+                elif "reasoning_effort" in payload:
+                    msg.update(content=str(int(prompt.split()[1]) * 13), reasoning_content="fixture")
+                elif "response_format" in payload:
+                    msg["content"] = json.dumps({"code": prompt.split()[-1]})
+                elif prompt.startswith("Remember"):
+                    msg["content"] = "OK" if len(messages) == 1 else prompt.split()[1][:-1]
+                else:
+                    msg["content"] = prompt.split()[-1]
+                return {"choices": [{"finish_reason": "stop", "message": msg}]}
+
+        profile = {"requires": ["text", "chat", "tools", "reasoning", "vision", "context", "structured"], "context": 128}
+        entry = dict(id="sample", model_family="fixture", build_revision="a"*40,
+                     capabilities=dict.fromkeys(profile["requires"], "reported"))
+        result = dict(model="endpoint", appliance={"context_limit": 128})
+        raw = json.dumps(result).encode()
+        with tempfile.TemporaryDirectory() as temp, patch.dict(cap.PROFILES, fixture=profile), patch.dict(cap.REVIEWS, clear=True):
+            path = Path(temp) / "capabilities.json"
+
+            def state():
+                return cap.assess(path.parent, entry, result, raw, False, 0)
+
+            self.assertEqual(state()["status"], "unverified")
+            with self.assertRaises(ValueError):
+                cap.assess(path.parent, dict(entry, capabilities={"text": "verified"}), result, raw, False, 0)
+            receipt = cap.capture(Client(), "endpoint", "fixture", raw, entry["build_revision"], [])
+            path.write_text(json.dumps(receipt))
+            self.assertEqual(state()["status"], "unverified")
+            cap.REVIEWS["sample"] = cap.review_key(entry, profile, receipt)
+            self.assertEqual(state()["status"], "complete")
+            with self.assertRaises(ValueError):
+                cap.assess(path.parent, entry, result, raw+b" ", False, 0)
+            receipt["checks"]["vision"][0]["response"]["choices"][0]["message"]["content"] = "invalid"
+            path.write_text(json.dumps(receipt))
+            with self.assertRaises(ValueError):
+                state()
+            cap.REVIEWS["sample"] = cap.review_key(entry, profile, receipt)
+            self.assertEqual(state()["status"], "unverified")
+            entry["capabilities"]["vision"] = "disabled"
+            cap.REVIEWS["sample"] = cap.review_key(entry, profile, receipt)
+            self.assertEqual(state()["status"], "limited")
+
+    def test_historical_feature_evidence(self):
+        from leaderboard import build
+        for slug, vision in [("nemotron-super-vl-vllm-dflash-k5", "disabled"),
+                             ("nemotron-super-vl-vision-vllm-dflash-k5", "reported")]:
+            row, errors = build.load_and_validate_run(build.RUNS_DIR / slug)
+            self.assertEqual(errors, [])
+            self.assertEqual(row["capabilities"]["features"]["vision"], vision)
+            self.assertNotEqual(row["capabilities"]["status"], "complete")
+
     def test_c4_preserves_partial_stream_and_all_other_lanes(self):
         class Endpoint(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -688,6 +757,7 @@ class PrecisionPolicyTest(unittest.TestCase):
             # A changed result no longer qualifies for historical access.
             entry = path / "entry.json"
             entry.write_text(json.dumps(dict(json.loads(entry.read_text()), build_access="public",
+                capabilities=dict.fromkeys(("text","chat","tools","reasoning","vision","context"), "unverified"),
                 build_revision="a" * 40, base_engine="gr8", source_url="https://example.org/releases/test")))
             failed, errors = lb.load_and_validate_run(path)
 

@@ -239,7 +239,7 @@ test("facts cover both directions of better", () => {
 
 /* Unchanged weights */
 
-const exact = { badges: { native: true, lossy: null, incomplete: null }, checkpoint_use: "as_shipped" };
+const exact = { capabilities: { status: "complete" }, badges: { native: true, lossy: null, incomplete: null }, checkpoint_use: "as_shipped" };
 const quant = (model) => ({ ...exact, precision: { target: "reduced", kv: "bf16" }, appliance: { model } });
 const label = (over) => at(small(run("A", over))).top.weights.label;
 
@@ -257,8 +257,8 @@ test("one plain line says whose weights an engine runs, and whether it changes t
 test("every unchanged quant on the real board is named from its receipt", () => {
   for (const r of data.runs) {
     const { weights } = board.byId.get(r.id);
-    assert.equal(weights.unchanged, r.badges.native, r.id);
-    if (r.badges.native && r.precision.target === "reduced") assert.match(weights.label, /^[\w.-]+ [\w.-]+ quant, unchanged$/, r.id);
+    assert.equal(weights.unchanged, r.badges.native && r.capabilities.status === "complete", r.id);
+    if (r.badges.native && r.precision.target === "reduced") assert.match(weights.label, /^[\w.-]+ [\w.-]+ quant(, unchanged)?$/, r.id);
   }
 });
 
@@ -505,7 +505,7 @@ test("a search never changes an entry's place, and no category changes its score
 });
 
 test("the Unchanged category ranks only unchanged engines, each table from first place", () => {
-  const { sections, tiers, models, older } = table("?view=leaderboard&weights=unchanged"), entries = current.filter((r) => r.badges.native);
+  const { sections, tiers, models, older } = table("?view=leaderboard&weights=unchanged"), entries = data.runs.filter((r) => r.badges.native && r.capabilities.status === "complete");
   assert.deepEqual(sections.flatMap(ids).sort(), entries.map((r) => r.id).sort());
   for (const { rows } of sections) {
     assert.deepEqual(rows.map((r) => r.place), rows.map((r) => 1 + rows.filter((x) => x.engine.index > r.engine.index).length));
@@ -514,7 +514,7 @@ test("the Unchanged category ranks only unchanged engines, each table from first
   }
   assert.equal(tiers[0].count, entries.length);
   assert.ok(models.slice(1).every((m) => m.count > 0) && models.slice(1).every((m, i, a) => !i || a[i - 1].count >= m.count));
-  assert.equal(older.count, data.runs.filter((r) => !r.is_current_best && r.badges.native).length);
+  assert.equal(older.count, data.runs.filter((r) => !r.is_current_best && r.badges.native && r.capabilities.status === "complete").length);
 });
 
 test("older versions join unranked and name what replaced them", () => {
@@ -569,4 +569,35 @@ test("a supplied URL never overrides missing access or becomes a download for a 
     assert.equal(!!e.reference, access === "reference");
   }
   assert.equal(at(small(run("X", { base_engine: "Atlas" }))).top.source, "https://example.com/X");
+});
+
+test("Unchanged requires verified features even with published weights", () => {
+  const plain = run("Text only", { ...exact, capabilities: { status: "limited", features: { vision: "disabled" } } });
+  const unknown = run("No evidence", { ...exact, capabilities: undefined });
+  const b = small(plain, unknown);
+  assert.equal(boardView(b, { ...all, unchanged: true }).sections.length, 0);
+  assert.equal(boardView(b, { ...all, full: true }).sections.length, 0);
+  assert.equal(at(b, { unchanged: true }).emptyCategory, true);
+  assert.equal(b.byId.get(plain.id).support.summary, "Vision disabled");
+  assert.equal(b.byId.get(unknown.id).support.summary, "Features unverified");
+  assert.doesNotMatch(b.byId.get(plain.id).weights.label, /unchanged/);
+});
+
+test("each category independently chooses one eligible run per package", () => {
+  const alt = { package: "org/engine", is_current_best: false };
+  const b = small(scored("Stripped", 95, 120, { package: alt.package }),
+    scored("Full", 91, 110, { ...alt, capabilities: { status: "complete" } }),
+    scored("Stock", 84, 100, { ...alt, ...exact }),
+    scored("Older", 70, 90, { ...alt, ...exact }));
+  for (const [query, id] of [["", "Stripped"], ["&features=full", "Full"], ["&weights=unchanged", "Stock"]]) {
+    const state = readBoard("?view=leaderboard" + query, b);
+    const rows = boardView(b, state).sections[0].rows;
+    assert.deepEqual(rows.map((r) => [r.engine.id, r.place]), [[id, 1]]);
+    const pick = readLink("?model=M-1&tier=tp1" + query, b);
+    assert.equal(view(b, pick).top.id, id);
+    assert.deepEqual(readLink(writeLink(pick), b), pick);
+    assert.deepEqual(readBoard(writeBoard(state), b), state);
+  }
+  assert.equal(b.byId.get("Stock").archived, true);
+  assert.equal(boardView(b, { ...all, unchanged: true, older: true }).sections[0].rows[1].place, "–");
 });

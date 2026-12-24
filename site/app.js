@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=8";
-import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=7";
-import { drawWall } from "./wall.mjs?v=5";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=9";
+import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=8";
+import { drawWall } from "./wall.mjs?v=6";
 
 const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
 const $ = (id) => document.getElementById(id);
@@ -135,7 +135,8 @@ let frame, next, raced, heat = 0, moment = 0, inView = false, start = null;
 function buildLabel(e) {
   const base = e.base ? `<span class="engine-base">Base · ${esc(e.base)}</span>` : "";
   const availability = e.unavailable ? `<span class="build-status">${esc(e.unavailable)}</span>` : "";
-  return base || availability ? `<span class="build-label">${base}${availability}</span>` : "";
+  const style = e.support.limited ? "build-status" : "engine-base";
+  return `<span class="build-label">${base}${availability}<span class="${style}">${esc(e.support.summary)}</span></span>`;
 }
 
 function drawLanes() {
@@ -231,7 +232,7 @@ function drawTable({ model, tier, state: own, rows }, alone) {
   }).join("");
   return `<section>
     <div class="list-head"><h2><a data-key="${id}" href="${esc(writeBoard(own))}">${esc(model)}</a></h2><span class="quiet">${'<i class="unit"></i>'.repeat(tier)} ${sparks(tier)}${state.unchanged ? ", unchanged engines" : ""}</span>
-      <a href="${esc(writeLink({ model, tier, use: "everything", unchanged: state.unchanged }))}">Compare and race</a></div>
+      <a href="${esc(writeLink({ model, tier, use: "everything", unchanged: state.unchanged, full: state.full }))}">Compare and race</a></div>
     <table class="board"><thead><tr><th scope="col">Place</th>${head("engine", "Engine")}${COLUMNS.map((c) => head(c.key, c.label, c.unit, c.about, c.part)).join("")}</tr></thead><tbody>${body}</tbody></table>
     ${alone || rows.length <= TABLE_LIMIT ? "" : `<button type="button" class="secondary" data-key="${id} more" data-more="${id}" aria-expanded="${every}">${every ? `Show ${TABLE_LIMIT}` : `Show all ${rows.length}`}</button>`}
     ${/\*<\/b>/.test(body) ? '<p class="quiet legend">* Open the engine for the footnote.</p>' : ""}
@@ -247,8 +248,12 @@ function drawDetails(e, cells) {
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
       <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
+      <details><summary>Feature support</summary>
+        ${e.support.details.map((line) => `<p>${esc(line)}</p>`).join("")}
+        <p>Only features required by this model are listed. Unverified means we lack evidence.</p>
+      </details>
       <details><summary>Notes from the run</summary>${d.notes.map((n) => `<p>${esc(n)}</p>`).join("")}</details>
-      ${d.versions.length ? `<h3>Versions tested</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, older: state.older || !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked" : ""}</span></li>`).join("")}</ul>` : ""}
+      ${d.versions.length ? `<h3>Versions tested</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, unchanged: false, full: false, older: !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked overall" : ""}</span></li>`).join("")}</ul>` : ""}
     </div></div></td></tr>`;
 }
 
@@ -258,8 +263,12 @@ function drawBoard() {
   const toggle = (label, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label}</button>`;
   const option = (label, to, current) => `<option value="${esc(writeBoard(to))}"${current ? " selected" : ""}>${esc(label)}</option>`;
   const n = sections.reduce((sum, s) => sum + s.rows.length, 0);
-  $("found").textContent = `${n} ${n === 1 ? "engine" : "engines"}${state.unchanged ? " serving the checkpoint exactly as published" : ""}, ranked within each model`;
-  $("category").innerHTML = toggle("All engines", !state.unchanged, { ...state, unchanged: false }) + toggle("Unchanged", state.unchanged, { ...state, unchanged: true });
+  const description = state.unchanged ? "All features verified, checkpoint as published and full-precision KV."
+    : state.full ? "Every feature of the original model verified." : "Ranked within each model.";
+  $("found").textContent = `${n} ${n === 1 ? "engine" : "engines"} · ${description}`;
+  const filter = (unchanged, full) => ({ ...state, unchanged, full, run: null, older: false });
+  $("category").innerHTML = toggle("All engines", !state.unchanged && !state.full, filter(false, false))
+    + toggle("Full features", state.full, filter(false, true)) + toggle("Unchanged", state.unchanged, filter(true, false));
   if (document.activeElement !== $("search")) $("search").value = state.q;
   $("tiers").innerHTML = tiers.map(tab).join("");
   $("models").innerHTML = models.map(tab).join("");
@@ -267,7 +276,7 @@ function drawBoard() {
   $("sortSelect").innerHTML = COLUMNS.map((c) => option(c.label, { ...state, sort: c.key, reverse: false }, c.key === state.sort)).join("");
   $("toggles").innerHTML = older.count ? toggle(`Older versions (${older.count})`, state.older, older.state) : "";
   $("tables").innerHTML = sections.map((s) => drawTable(s, sections.length === 1)).join("")
-    || `<section><p>Nothing matches. <a href="${esc(writeBoard({ ...state, q: "", unchanged: false, run: null }))}">Clear the search and filters</a></p></section>`;
+    || `<section><p>${(state.unchanged || state.full) && !state.q ? "No builds verified in this category yet." : "Nothing matches."} <a href="${esc(writeBoard({ ...state, q: "", unchanged: false, full: false, run: null }))}">Show all engines</a></p></section>`;
   document.title = `${state.model || "Leaderboard"} · SparkModelBench`;
 }
 
@@ -303,6 +312,11 @@ function drawRanking() {
 
 function drawPick() {
   now = view(board, state);
+  if (now.emptyCategory) {
+    history.replaceState(null, "", writeBoard({ ...state, sort: "composite", run: null }));
+    follow();
+    return;
+  }
   const { top, left, rival } = now;
   const labels = { sparks: sparks(state.tier), model: state.model, use: USES[state.use].label };
   for (const p of document.querySelectorAll(".question .pick")) p.textContent = labels[p.dataset.menu];
@@ -420,7 +434,7 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=8.3", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=9", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   board = loadBoard(await response.json());
   $("updated").textContent = `Results through ${new Date(board.updated).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;
