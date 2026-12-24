@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=9";
-import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=8";
-import { drawWall } from "./wall.mjs?v=6";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=10";
+import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=9";
+import { drawWall } from "./wall.mjs?v=7";
 
 const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
 const $ = (id) => document.getElementById(id);
@@ -263,7 +263,7 @@ function drawBoard() {
   const toggle = (label, on, to) => `<button type="button" data-key="${label}" aria-pressed="${on}" data-go="${esc(writeBoard(to))}">${label}</button>`;
   const option = (label, to, current) => `<option value="${esc(writeBoard(to))}"${current ? " selected" : ""}>${esc(label)}</option>`;
   const n = sections.reduce((sum, s) => sum + s.rows.length, 0);
-  const description = state.unchanged ? "All features verified, checkpoint as published and full-precision KV."
+  const description = state.unchanged ? "Checkpoint as published with full-precision KV. Features may vary."
     : state.full ? "Every feature of the original model verified." : "Ranked within each model.";
   $("found").textContent = `${n} ${n === 1 ? "engine" : "engines"} · ${description}`;
   const filter = (unchanged, full) => ({ ...state, unchanged, full, run: null, older: false });
@@ -434,7 +434,7 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=9", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=10", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   board = loadBoard(await response.json());
   $("updated").textContent = `Results through ${new Date(board.updated).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;
