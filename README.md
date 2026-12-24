@@ -68,11 +68,11 @@ Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling**. New house r
 
 The [interactive leaderboard](https://enntity.github.io/sparkmodelbench/) compares serving builds. **[Read the submission rules and reviewer checklist](SUBMISSIONS.md)** before submitting. Packages built on other engines are welcome. Name the upstream engine and link the exact public build or reproducible recipe you tested. New private and unreleased builds are ineligible. Existing unavailable builds retain their measurements and receipts without a download action.
 
-Submit a new `leaderboard/runs/<slug>/` directory with the unedited result bundle, [build identity](SUBMISSIONS.md#build-metadata-in-entryjson) and [precision metadata](#submitting-and-reviewing-precision) in `entry.json`, then run the checks in the submission rules and open a pull request.
+Submit a new `leaderboard/runs/<slug>/` directory with the unedited result bundle, [build identity](SUBMISSIONS.md#build-metadata-in-entryjson), [capability disclosures](SUBMISSIONS.md#feature-support) and [precision metadata](#submitting-and-reviewing-precision) in `entry.json`, then run the checks in the submission rules and open a pull request.
 
 SparkIndex places are set within each model family and hardware tier. Each package competes with its best run. Equal scores share a place, so a tie for second gives both runs second place and the next run ranks fourth.
 
-**Leaderboard**, where the page opens, shows every engine, in one table per model and hardware tier. Choose a tier or model, sort by any column, search, or include older versions. None of these change a place, a medal or a badge. **Unchanged** is a category of its own: it ranks only the engines that serve their weights unchanged, with their own places, medals, badges and highlights. Scores stay the same, and each row still gives its overall place where that differs. Select a row for its score breakdown, setup, receipts and earlier versions. Links open the leaderboard by model, tier and run: `?model=Qwen3.8-Flash-Next`, `?tier=tp2-256gb`, `?run=<slug>`. A run link also opens archived runs. Links shared from earlier versions of the page still work.
+**Leaderboard**, where the page opens, shows every engine, in one table per model and hardware tier. Choose a tier or model, sort by any column, search, or include older versions. None of these change a place, a medal or a badge. **Full features** ranks the best run of each package that demonstrates all capabilities of the original model. **Unchanged** also requires the named checkpoint as published and a full-precision KV cache. A faster limited run cannot displace an eligible run in these categories. Neither changes the overall standings. Select a row for its score breakdown, setup, receipts and earlier versions. Links open the leaderboard by model, tier and run: `?model=Qwen3.8-Flash-Next`, `?tier=tp2-256gb`, `?run=<slug>`. A run link also opens archived runs. Links shared from earlier versions of the page still work.
 
 **Pick an engine** (`?view=pick`) asks how many Sparks you have, which model you want to run and what for, then names one engine. Choosing a use, such as writing code, ranks the same engines by that one measurement instead and says where the pick places overall. An engine whose code replies did not all finish, or whose cold read could not be verified, ranks after the others for that use.
 
@@ -81,7 +81,7 @@ Gold, silver and bronze mark SparkIndex places 1, 2 and 3 in a table with at lea
 | Badge | Who gets it |
 |---|---|
 | **Fastest code**, **Fastest reader**, **Fastest 4 at once**, **Fastest 8 at once** | The best code decode speed, cold 32K prefill speed, staggered C4 time and eight-request throughput, where at least two engines have a sound result. Speeds measured on unfinished replies and cold reads that could not be verified win no badge. |
-| **Best unchanged** | The highest SparkIndex among engines that serve their weights unchanged, where the table also has engines that don't. |
+| **Best unchanged** | The highest SparkIndex among qualifying Unchanged entries in a mixed table. |
 | **Every task passed** | Any engine that passed every agent task. |
 
 A star marks a number that needs a footnote: regraded tasks, lookups or NLL that skipped a length, unfinished replies, or a cold read that could not be verified. Open the engine to read it. Engines made by Enntity, which runs this benchmark, say so.
@@ -92,11 +92,11 @@ The page replays two races from the receipts, one after the other. In the first,
 
 ## Serving precision
 
-Every engine shows one line about its weights, answering two questions: whose weights are these, and does the engine run them unchanged? When the top pick alters them, the page offers the best unchanged engine and what it costs. `?weights=unchanged` ranks only those engines, in both views. Warnings appear as words beside an engine, and the top pick spells them out. Follow an engine's receipts for the evidence. Labels can appear together and add no points. The same rules apply to every publisher, including Enntity, for both current and historical runs.
+Choose **All engines** for the full board, **Full features** (`?features=full`) for verified capability coverage or **Unchanged** (`?weights=unchanged`) for both capability and checkpoint fidelity. Open a row for feature details. **Features unverified** means evidence is missing. **Vision disabled** and **Context limited** describe the actual configuration. They do not change SparkIndex. See the [evidence rules](SUBMISSIONS.md#feature-support).
 
 | Label | What it tells you |
 |---|---|
-| **Original weights, unchanged** | The engine runs the model's own release exactly as published, with a full-precision KV cache. |
+| **Original weights, unchanged** | The engine runs the model’s own release as published, with full-precision KV and verified support for every required feature. |
 | **nvidia FP4-Local quant, unchanged** | The same, for a quant someone else published. The name comes from the checkpoint in the receipt. This says nothing about the quality of that quant or its answers. |
 | **Altered weights or math** | The engine converts the weights or uses reduced-precision math. |
 | **Compressed KV cache: FP8** | The engine keeps the weights as published and compresses the KV cache, here to FP8. |
@@ -104,7 +104,7 @@ Every engine shows one line about its weights, answering two questions: whose we
 | **Predictions drift** | The largest increase in prompt NLL is above +0.015 nats per token. In the data this is `lossy`: yellow up to +0.050, red above it. |
 | **Incomplete** | A short or 32K NLL comparison, or at least one applicable cold prefill and replay test, could not be verified. The run's receipts show what is missing. |
 
-**Unchanged** is `badges.native` in the data and uses the specific checkpoint as its baseline. The target is the model that chooses the final words. The KV cache is its working memory of earlier text. Serving a provider’s three-bit or FP4 model unchanged can qualify. A precision-changing overlay, a local conversion, extra approximations in reading, verification or generation, or a reduced target cache such as FP8 rules it out. Reversible packing and a draft fully checked by the unchanged target preserve eligibility. Missing evidence never earns this label.
+**Unchanged** is `badges.unchanged` in the data. It requires both the existing precision check (`badges.native`) and verified feature parity (`capabilities.status` equal to `complete`). The precision baseline is the named checkpoint. The capability baseline is the original model, including any modalities omitted from a quant. The target is the model that chooses the final words. The KV cache is its working memory of earlier text. Serving a provider’s three-bit or FP4 model unchanged can qualify. A precision-changing overlay, a local conversion, extra approximations in reading, verification or generation, or a reduced target cache such as FP8 rules it out. Reversible packing and a draft fully checked by the unchanged target preserve eligibility. Missing evidence never earns this label.
 
 **Predictions drift** means the server predicted a fixed text less well than the [historical reference](leaderboard/nll_references.json) by more than the scoring tolerance. Compare the short and 32K results to their own references. Use the largest available signed difference, with the published four-decimal inputs. At +0.015 there is no warning. At +0.050 the warning is yellow. A lower NLL never triggers a warning or cancels an increase on the other test. An incomplete run can still show a warning for a measured result. A model served exactly as shipped can be unchanged and still drift. The test cannot isolate the cause, guarantee answer quality or verify every generation shortcut. Some references include the run itself. The reference list records where each value came from.
 
@@ -124,7 +124,7 @@ You can supply these fields in `entry.json` for an existing receipt. They must a
 
 ### Submitting and reviewing precision
 
-Supply these fields in `entry.json`. This example describes a provider-supplied quant served unchanged.
+Supply these fields in `entry.json`. This example describes the precision of a provider-supplied quant. Feature evidence is separate.
 
 ```json
 {

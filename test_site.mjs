@@ -258,6 +258,7 @@ test("every unchanged quant on the real board is named from its receipt", () => 
   for (const r of data.runs) {
     const { weights } = board.byId.get(r.id);
     assert.equal(weights.unchanged, r.badges.native && r.capabilities.status === "complete", r.id);
+    assert.equal(weights.unchanged, r.badges.unchanged, r.id);
     if (r.badges.native && r.precision.target === "reduced") assert.match(weights.label, /^[\w.-]+ [\w.-]+ quant(, unchanged)?$/, r.id);
   }
 });
@@ -501,11 +502,18 @@ test("search needs every word and looks at engines, models, weights and setup", 
 test("a search never changes an entry's place, and no category changes its score", () => {
   const rows = (q) => table(q).sections.flatMap((s) => s.rows), everyone = new Map(rows("").map((r) => [r.engine.id, r]));
   for (const r of rows("?view=leaderboard&q=2200")) assert.deepEqual([r.place, r.medal, r.awards], [everyone.get(r.engine.id).place, everyone.get(r.engine.id).medal, everyone.get(r.engine.id).awards]);
-  for (const r of rows("?view=leaderboard&weights=unchanged")) assert.deepEqual([r.cells[0].text, r.overall], [everyone.get(r.engine.id).cells[0].text, everyone.get(r.engine.id).place === r.place ? "" : `#${everyone.get(r.engine.id).place} overall`]);
+  for (const r of rows("?view=leaderboard&weights=unchanged").filter((x) => everyone.has(x.engine.id))) assert.deepEqual([r.cells[0].text, r.overall], [everyone.get(r.engine.id).cells[0].text, everyone.get(r.engine.id).place === r.place ? "" : `#${everyone.get(r.engine.id).place} overall`]);
 });
 
 test("the Unchanged category ranks only unchanged engines, each table from first place", () => {
-  const { sections, tiers, models, older } = table("?view=leaderboard&weights=unchanged"), entries = data.runs.filter((r) => r.badges.native && r.capabilities.status === "complete");
+  const { sections, tiers, models, older } = table("?view=leaderboard&weights=unchanged"), eligible = data.runs.filter((r) => r.badges.unchanged);
+  const packages = new Map();
+  for (const r of eligible) {
+    const key = JSON.stringify([r.package, r.model_family, r.tp_tier]), old = packages.get(key);
+    if (!old || r.composite.total_exact > old.composite.total_exact ||
+      (r.composite.total_exact === old.composite.total_exact && r.date + r.id > old.date + old.id)) packages.set(key, r);
+  }
+  const entries = [...packages.values()];
   assert.deepEqual(sections.flatMap(ids).sort(), entries.map((r) => r.id).sort());
   for (const { rows } of sections) {
     assert.deepEqual(rows.map((r) => r.place), rows.map((r) => 1 + rows.filter((x) => x.engine.index > r.engine.index).length));
@@ -514,7 +522,7 @@ test("the Unchanged category ranks only unchanged engines, each table from first
   }
   assert.equal(tiers[0].count, entries.length);
   assert.ok(models.slice(1).every((m) => m.count > 0) && models.slice(1).every((m, i, a) => !i || a[i - 1].count >= m.count));
-  assert.equal(older.count, data.runs.filter((r) => !r.is_current_best && r.badges.native && r.capabilities.status === "complete").length);
+  assert.equal(older.count, eligible.length - entries.length);
 });
 
 test("older versions join unranked and name what replaced them", () => {

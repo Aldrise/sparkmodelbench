@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 import struct
 import zlib
@@ -147,6 +148,22 @@ def replay(feature, receipt, model, context):
         return False
 
 
+def read_receipt(folder, required):
+    receipt = json.loads((folder / "capabilities.json").read_text())
+    if "supplement" in receipt:
+        raise ValueError("keep supplementary evidence separate from the probe receipt")
+    extra = folder / "capability_supplement.json"
+    if extra.exists():
+        supplement = json.loads(extra.read_text())
+        if not isinstance(supplement, dict) or not set(supplement) <= set(required):
+            raise ValueError("supplement must describe features from the reference profile")
+        for evidence in supplement.values():
+            if not isinstance(evidence, dict) or not all(evidence.get(k) for k in ("request", "response", "check")):
+                raise ValueError("supplements require request, response and check")
+        receipt["supplement"] = supplement
+    return receipt
+
+
 def review_key(entry, profile, receipt):
     return digest(json.dumps([entry, profile, receipt], sort_keys=True, allow_nan=False).encode())
 
@@ -197,10 +214,13 @@ def assess(folder, entry, result, raw, historical, gates):
         states["context"] = "limited"
     path = folder / "capabilities.json"
     if path.exists():
-        receipt = json.loads(path.read_text())
+        receipt = read_receipt(folder, required)
+        revision = receipt.get("build_revision")
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-fA-F]{40}|sha256:[0-9a-fA-F]{64}", revision):
+            raise ValueError("capability receipt requires exact build revision or digest")
         if (receipt.get("version") != 1 or receipt.get("profile") != name
                 or receipt.get("result_sha256") != digest(raw)
-                or not receipt.get("build_revision") or receipt["build_revision"] != entry.get("build_revision", result["appliance"].get("engine_commit"))
+                or (not historical and revision != entry["build_revision"])
                 or not isinstance(receipt.get("checks"), dict) or not set(receipt["checks"]) <= required
                 or len(bytes.fromhex(receipt["nonce"])) != 16):
             raise ValueError("capabilities.json does not match this result, profile or build")
@@ -214,11 +234,9 @@ def assess(folder, entry, result, raw, historical, gates):
             passed = replay(feature, receipt, result["model"], context)
             # Reviewed raw exchanges for video/audio or nonstandard implementations.
             manual = receipt.get("supplement", {}).get(feature)
-            if manual and (not isinstance(manual, dict) or not all(manual.get(k) for k in ("request", "response", "check"))):
-                raise ValueError("supplements require request, response and check")
             if passed or manual:
                 states[feature] = "verified" if approved else "reported"
-    elif entry["id"] in REVIEWS:
+    elif entry["id"] in REVIEWS or (folder / "capability_supplement.json").exists():
         raise ValueError("missing reviewed capabilities.json")
     complete = bool(path.exists() and REVIEWS.get(entry["id"]) and context and limit
                     and int(limit) >= context and set(states.values()) == {"verified"})
@@ -231,8 +249,8 @@ if __name__ == "__main__":
     folder = Path(sys.argv[1])
     entry = json.loads((folder / "entry.json").read_text())
     result = json.loads((folder / "result.json").read_text())
-    receipt = json.loads((folder / "capabilities.json").read_text())
     profile = PROFILES[profile_name(entry, result)]
+    receipt = read_receipt(folder, profile["requires"])
     for feature in profile["requires"]:
         ok = replay(feature, receipt, result["model"], profile["context"])
         print(feature, "passed probe" if ok else "needs evidence")

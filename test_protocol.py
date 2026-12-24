@@ -73,6 +73,13 @@ class ProtocolTest(unittest.TestCase):
                 state()
             cap.REVIEWS["sample"] = cap.review_key(entry, profile, receipt)
             self.assertEqual(state()["status"], "unverified")
+            supplement = path.parent / "capability_supplement.json"
+            supplement.write_text(json.dumps({"vision": {"request": "test", "response": "red", "check": "fixture"}}))
+            with self.assertRaises(ValueError):
+                state()
+            receipt = cap.read_receipt(path.parent, profile["requires"])
+            cap.REVIEWS["sample"] = cap.review_key(entry, profile, receipt)
+            self.assertEqual(state()["status"], "complete")
             entry["capabilities"]["vision"] = "disabled"
             cap.REVIEWS["sample"] = cap.review_key(entry, profile, receipt)
             self.assertEqual(state()["status"], "limited")
