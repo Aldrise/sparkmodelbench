@@ -35,7 +35,7 @@ Add these fields alongside the [precision and hardware metadata](README.md#submi
 
 ## Feature support
 
-**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Unchanged** adds [checkpoint and KV fidelity](README.md#serving-precision). Each category ranks the best qualifying run per package, model and hardware tier. These checks add no points and never change overall rankings.
+**All engines** accepts specialized builds. Disclose what the benchmarked configuration actually serves. **Full features** requires verified support for every capability of the original model. **Unchanged** independently requires [checkpoint and KV fidelity](README.md#serving-precision). A build can qualify for either category, both or neither. Always disclose missing features, including on Unchanged entries. Each category ranks the best qualifying run per package, model and hardware tier. These checks add no points and never change overall rankings.
 
 Add a `capabilities` object to every new entry. Include every key in the model’s [reference profile](leaderboard/capability_profiles.json). For example, a NemoChonk Nano build with vision turned off and a shorter context window could declare
 
@@ -56,7 +56,7 @@ Use `reported` for support you claim, `limited` for partial support, `disabled` 
 
 Profiles describe the original model and variant. For a new model or changed capability, link the upstream release and request a separate maintainer review of the profile. Include all native modalities and controls, including audio, video or schema-constrained output where applicable. Until a profile can be established, hold new runs for that model. A zero reference context marks an unresolved historical checkpoint and prevents certification.
 
-### Collect evidence for the optional categories
+### Collect evidence for Full features
 
 Add these options to the [normal run](README.md#run) with your own profile name and exact package revision
 
@@ -95,7 +95,7 @@ Use the rules on trusted main. Review the exact PR head integrated with current 
 - [ ] Match every new measurement to the public release **before merging**. Open the link as an outside reader. Resolve the tag, commit or digest. Compare the installer, pinned base, overlay, weight and draft revisions, flags and launch instructions against the appliance, card, notes and raw data. Check for missing or private dependencies and links to unrelated builds. Verify the same-name release actually uses the same engine. Record the checked link and revisions in the review.
 - [ ] Verify the publisher, base engine, upstream credit, distinct package ID, and version. Check all disclosures above against the actual serving paths. Do not give an automated community run Enntity verification. Apply the same standard to house entries.
 - [ ] Match capability disclosures against the trusted original-model profile, launch command and actual endpoint. Treat unknowns as unverified. Review any probe receipt with `python3 -m leaderboard.capabilities leaderboard/runs/<slug>` from trusted code. Compare requests and responses, including supplements, and confirm model identity, configuration and absence of restarts. Never run submitter-supplied checks. Reject attempts to change profiles or approve one’s own evidence.
-- [ ] Only maintainers may add the printed run ID and review digest to [capability_reviews.json](leaderboard/capability_reviews.json) after checking the evidence. The digest binds the entry, reference profile, exact result hash, release and probe data. Record the review on the PR. The builder replays standard checks offline. Review changes again if any evidence changes. Missing evidence keeps a run in All engines only. A known limitation must remain visible.
+- [ ] Only maintainers may add the printed run ID and review digest to [capability_reviews.json](leaderboard/capability_reviews.json) after checking the evidence. The digest binds the entry, reference profile, exact result hash, release and probe data. Record the review on the PR. The builder replays standard checks offline. Review changes again if any evidence changes. Missing feature evidence excludes a run from Full features. Assess Unchanged separately using the checkpoint, serving math and KV evidence. A known limitation must remain visible.
 - [ ] Check the raw bundle, supplied checksum manifest, protocol and upstream pins, all lane results, task counts, clock settings, quality and precision evidence. Investigate inconsistent repeat runs and material anomalies. Preserve the original bundles and history. Check the submission does not change policy, grader or historical exceptions to qualify itself.
 - [ ] Run the checks above, inspect score and ranking changes and confirm CI on the reviewed revision. A green validator verifies structure. It cannot establish artifact availability or equivalence. Recheck after any push.
 - [ ] **Hold submissions with missing, private, mismatched or unverifiable builds.** Explain the specific issue and request the exact public release or a new run of the downloadable build. Escalate unresolved questions to maintainers. Do not infer misconduct from a mismatch.

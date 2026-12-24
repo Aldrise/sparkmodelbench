@@ -811,7 +811,7 @@ def build(check_only=False):
 
     for run in runs:
         badges = run["badges"] = policy.run_badges(run, run.pop("_prefill_gaps"))
-        badges["unchanged"] = badges["native"] and run["capabilities"]["status"] == "complete"
+        badges["unchanged"] = badges["native"]
 
     runs.sort(key=lambda r: (not r["is_current_best"], -_exact_total(r), r["id"]))
 

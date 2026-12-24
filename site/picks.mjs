@@ -58,10 +58,6 @@ function servedWeights(run) {
   if (run.badges.native) {
     const name = quantName(run);
     const what = target === "native" ? "original weights" : name ? `${name} quant` : "quantized weights";
-    if (run.capabilities?.status !== "complete") {
-      const label = target === "native" ? "Original weights" : name ? what : "Quantized weights";
-      return { unchanged: false, what, label, says: `It uses the ${what} with a full-precision KV cache.` };
-    }
     return { unchanged: true, what, label: `${what.startsWith("original") || !name ? what[0].toUpperCase() + what.slice(1) : what}, unchanged`, says: `It serves the ${what}, unchanged.` };
   }
   if (run.checkpoint_use === "modified") return { unchanged: false, label: "Altered weights or math", says: "It alters the weights or how they’re computed." };
@@ -273,7 +269,7 @@ function races(use, left, rival) {
 
 function reasonFor(use, list, tier, unchanged, full) {
   const [top, next] = list, { value, show, say } = USES[use];
-  if (!next) return `It’s the only engine ${unchanged ? "verified as serving this model unchanged" : full ? "verified with full features" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
+  if (!next) return `It’s the only engine ${unchanged ? "verified as serving this checkpoint unchanged" : full ? "verified with full features" : "tested for this model"} on ${sparks(tier)} so far, scoring ${one(top.index)} out of 100.`;
   if (use === "everything") {
     const near = list.filter((e) => e !== top && top.index - e.index < 1.05).length;
     return near
@@ -312,12 +308,12 @@ function weightsFor(state, everyone, top, unchanged, exact) {
   const says = top.weights.says, change = (next) => ({ ...state, run: null, left: null, ...(state.full ? { full: false } : {}), ...next });
   if (unchanged) {
     const overall = everyone[0];
-    return { says, offer: overall.id === top.id ? "It’s the top pick either way." : `Only unchanged engines are ranked here. With every engine included, ${overall.name} comes first.`, action: "Include every engine", next: change({ unchanged: false }) };
+    return { says, offer: overall.id === top.id ? "It’s the top pick either way." : `This ranks checkpoints served as published with full-precision KV. With every engine included, ${overall.name} comes first.`, action: "Include every engine", next: change({ unchanged: false }) };
   }
-  if (top.weights.unchanged) return { says, offer: "", action: "", next: null };
+  if (state.full || top.weights.unchanged) return { says, offer: "", action: "", next: null };
   const alt = exact[0];
-  if (!alt) return { says, offer: "No engine here is verified as serving this model unchanged.", action: "", next: null };
-  return { says, offer: `Want an unchanged engine? ${costOf(state.use, top, alt)} It serves the ${alt.weights.what}.`, action: `Run ${alt.name} instead`, next: change({ unchanged: true, run: top.id }) };
+  if (!alt) return { says, offer: "No engine here is verified as serving this checkpoint unchanged.", action: "", next: null };
+  return { says, offer: `Want unchanged weights and full-precision KV? ${costOf(state.use, top, alt)} It serves the ${alt.weights.what}. ${alt.support.summary}.`, action: `Run ${alt.name} instead`, next: change({ unchanged: true, run: top.id }) };
 }
 
 export function cautionsFor(e) {

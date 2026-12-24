@@ -257,9 +257,9 @@ test("one plain line says whose weights an engine runs, and whether it changes t
 test("every unchanged quant on the real board is named from its receipt", () => {
   for (const r of data.runs) {
     const { weights } = board.byId.get(r.id);
-    assert.equal(weights.unchanged, r.badges.native && r.capabilities.status === "complete", r.id);
+    assert.equal(weights.unchanged, r.badges.native, r.id);
     assert.equal(weights.unchanged, r.badges.unchanged, r.id);
-    if (r.badges.native && r.precision.target === "reduced") assert.match(weights.label, /^[\w.-]+ [\w.-]+ quant(, unchanged)?$/, r.id);
+    if (r.badges.native && r.precision.target === "reduced") assert.match(weights.label, /^[\w.-]+ [\w.-]+ quant, unchanged$/, r.id);
   }
 });
 
@@ -297,14 +297,14 @@ test("an unchanged pick needs no second answer", () => {
 
 test("with no unchanged engine the page says so and keeps the normal ranking", () => {
   const v = at(small(scored("A", 90, 100), scored("B", 80, 100)), { unchanged: true });
-  assert.match(v.weights.offer, /No engine here is verified as serving this model unchanged/);
+  assert.match(v.weights.offer, /No engine here is verified as serving this checkpoint unchanged/);
   assert.equal(v.weights.next, null);
   assert.equal(v.rows.length, 2);
 });
 
 test("the only unchanged engine is not called the only engine", () => {
   const v = at(small(scored("Fast", 90, 100), scored("Exact", 80, 100, exact)), { unchanged: true });
-  assert.match(v.reason, /only engine verified as serving this model unchanged/);
+  assert.match(v.reason, /only engine verified as serving this checkpoint unchanged/);
 });
 
 /* The leaderboard view */
@@ -579,23 +579,23 @@ test("a supplied URL never overrides missing access or becomes a download for a 
   assert.equal(at(small(run("X", { base_engine: "Atlas" }))).top.source, "https://example.com/X");
 });
 
-test("Unchanged requires verified features even with published weights", () => {
+test("Unchanged is independent of feature support and keeps limitations visible", () => {
   const plain = run("Text only", { ...exact, capabilities: { status: "limited", features: { vision: "disabled" } } });
   const unknown = run("No evidence", { ...exact, capabilities: undefined });
   const b = small(plain, unknown);
-  assert.equal(boardView(b, { ...all, unchanged: true }).sections.length, 0);
+  assert.equal(boardView(b, { ...all, unchanged: true }).sections[0].rows.length, 2);
   assert.equal(boardView(b, { ...all, full: true }).sections.length, 0);
-  assert.equal(at(b, { unchanged: true }).emptyCategory, true);
+  assert.equal(at(b, { unchanged: true }).emptyCategory, false);
   assert.equal(b.byId.get(plain.id).support.summary, "Vision disabled");
   assert.equal(b.byId.get(unknown.id).support.summary, "Features unverified");
-  assert.doesNotMatch(b.byId.get(plain.id).weights.label, /unchanged/);
+  assert.match(b.byId.get(plain.id).weights.label, /unchanged/);
 });
 
 test("each category independently chooses one eligible run per package", () => {
   const alt = { package: "org/engine", is_current_best: false };
   const b = small(scored("Stripped", 95, 120, { package: alt.package }),
     scored("Full", 91, 110, { ...alt, capabilities: { status: "complete" } }),
-    scored("Stock", 84, 100, { ...alt, ...exact }),
+    scored("Stock", 84, 100, { ...alt, ...exact, capabilities: { status: "limited" } }),
     scored("Older", 70, 90, { ...alt, ...exact }));
   for (const [query, id] of [["", "Stripped"], ["&features=full", "Full"], ["&weights=unchanged", "Stock"]]) {
     const state = readBoard("?view=leaderboard" + query, b);
