@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=8";
+import { category as categoryRuns, cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=9";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -54,6 +54,7 @@ export function readBoard(search, board) {
     model, tier: board.groups.some((g) => g.tier === tier && (!model || g.model === model)) ? tier : null,
     sort, reverse: get("dir") === (lowFirst(sort) ? "desc" : "asc"),
     q: get("q", "search") || named.q || get("hardware") || (Object.hasOwn(OLD_FILTERS, filter) ? OLD_FILTERS[filter] : ""),
+    ...(get("features") === "full" && !filter ? { full: true } : {}),
     unchanged: ["unchanged", "native", "lossless"].includes(filter),
     older: Boolean(run?.archived) || ["1", "true", "all"].includes(get("history")), run: run?.id || null,
   };
@@ -61,7 +62,7 @@ export function readBoard(search, board) {
 
 const lowFirst = (sort) => sort === "engine" || COLUMNS.find((c) => c.key === sort).lower === true;
 
-export function writeBoard({ model, tier, sort, reverse, q, unchanged, older, run }) {
+export function writeBoard({ model, tier, sort, reverse, q, unchanged, full, older, run }) {
   const params = new URLSearchParams({ view: "leaderboard" });
   if (tier) params.set("tier", "tp" + tier);
   if (model) params.set("model", model);
@@ -69,6 +70,7 @@ export function writeBoard({ model, tier, sort, reverse, q, unchanged, older, ru
   if (reverse) params.set("dir", lowFirst(sort) ? "desc" : "asc");
   if (q) params.set("q", q);
   if (unchanged) params.set("weights", "unchanged");
+  else if (full) params.set("features", "full");
   if (older) params.set("history", "1");
   if (run) params.set("run", run);
   return "?" + params;
@@ -84,13 +86,14 @@ function sorted(engines, { sort, reverse }) {
 }
 
 // Places, medals, badges and marks compare every ranked engine in the category, so a search never hands one to somebody else.
-function toSection({ model, tier, engines: everyone }, engines, state) {
-  const ranked = everyone.filter((e) => inCategory(e, state)), placeIn = (list, engine) => 1 + list.filter((e) => e.index > engine.index).length;
+function toSection(group, engines, state) {
+  const { model, tier, engines: everyone } = group;
+  const ranked = categoryRuns(group, state).filter((e) => !e.archived), placeIn = (list, engine) => 1 + list.filter((e) => e.index > engine.index).length;
   const contested = ranked.length > 1, unchanged = ranked.filter((e) => e.weights.unchanged);
   const best = COLUMNS.map((c) => { const all = ranked.filter((e) => !unsound(e, c.field)).map(c.value).filter(has); return all.length > 1 ? (c.lower ? Math.min : Math.max)(...all) : null; });
   const leads = (e, i) => !e.archived && !unsound(e, COLUMNS[i].field) && has(best[i]) && COLUMNS[i].value(e) === best[i];
   const awards = (e) => (e.archived ? [] : [
-    unchanged.length < ranked.length && e.weights.unchanged && e.exact === Math.max(...unchanged.map((x) => x.exact)) && { label: "Best unchanged", about: "Highest score here among engines that serve their checkpoint exactly as published" },
+    unchanged.length < ranked.length && e.weights.unchanged && e.exact === Math.max(...unchanged.map((x) => x.exact)) && { label: "Best unchanged", about: "Highest score here with verified full features, published weights and full-precision KV" },
     e.tasksOf > 0 && e.tasks === e.tasksOf && { label: "Every task passed", about: `${e.tasks} of ${e.tasksOf} agent tasks`, part: "quality" },
     ...COLUMNS.map((c, i) => c.award && leads(e, i) && { label: c.award, about: `${c.about}. ${c.show(e)}, the best full result here`, part: c.part }),
   ].filter(Boolean));
@@ -100,7 +103,7 @@ function toSection({ model, tier, engines: everyone }, engines, state) {
       const place = engine.archived ? "–" : placeIn(ranked, engine), among = placeIn(everyone, engine);
       return {
         engine, place, medal: (contested && MEDALS[place]) || "", awards: awards(engine), warnings: warningsFor(engine), parts: partsOf(engine),
-        overall: engine.archived || among === place ? "" : `#${among} overall`, note: engine.variant === model ? "" : engine.variant,
+        overall: engine.archived || !everyone.some((e) => e.id === engine.id) || among === place ? "" : `#${among} overall`, note: engine.variant === model ? "" : engine.variant,
         cells: COLUMNS.map((c, i) => {
           const value = c.value(engine);
           if (!has(value)) return { text: "–", best: false };
@@ -111,12 +114,9 @@ function toSection({ model, tier, engines: everyone }, engines, state) {
   };
 }
 
-// Unchanged is a category with its own places, not a filter.
-const inCategory = (e, { unchanged }) => !unchanged || e.weights.unchanged;
-
 export function boardView(board, state) {
   const { model, tier, q, older } = state;
-  const category = [...board.byId.values()].filter((e) => inCategory(e, state)), listed = category.filter((e) => older || !e.archived), words = q.toLowerCase().split(/\s+/);
+  const category = board.groups.flatMap((g) => categoryRuns(g, state)), listed = category.filter((e) => older || !e.archived), words = q.toLowerCase().split(/\s+/);
   const found = listed.filter((e) => words.every((w) => (w === "capped" ? e.words.includes("mhz cap") : e.words.includes(w))));
   const within = (engines, m, t) => engines.filter((e) => (!m || e.model === m) && (!t || e.tier === t));
   const tab = (label, m, t, current) => ({ label, current, count: within(found, m, t).length, state: { ...state, model: m, tier: t, run: null } });

@@ -10,9 +10,9 @@ from statistics import median
 import sys
 
 if __package__:
-    from . import build_access, policy
+    from . import build_access, capabilities, policy
 else:
-    import build_access, policy
+    import build_access, capabilities, policy
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS_DIR = ROOT / "leaderboard" / "runs"
@@ -676,7 +676,12 @@ def load_and_validate_run(run_dir: Path):
         "concurrency": concurrency,
     }
 
+    try:
+        support = capabilities.assess(run_dir, entry, result, result_bytes, build_info["build_access"] != "public", gates_passed)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        return None, [f"{run_dir.name}: {exc}"]
     compiled = {
+        "capabilities": support,
         "id": entry["id"],
         "receipt_lines": receipt_lines(entry_text, result_text),
         "package": entry.get("package") or entry["id"],
@@ -805,7 +810,8 @@ def build(check_only=False):
     family_anchors = _score_runs(task_references(runs), active_only_anchors=True)
 
     for run in runs:
-        run["badges"] = policy.run_badges(run, run.pop("_prefill_gaps"))
+        badges = run["badges"] = policy.run_badges(run, run.pop("_prefill_gaps"))
+        badges["unchanged"] = badges["native"] and run["capabilities"]["status"] == "complete"
 
     runs.sort(key=lambda r: (not r["is_current_best"], -_exact_total(r), r["id"]))
 
