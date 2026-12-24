@@ -100,11 +100,17 @@ function toEngine(run) {
   const https = (url) => (url?.startsWith("https://") ? url : null);
   const device = run.hardware_group.replace(/^\d+\s*[×x]\s*/i, "");
   const clock = clockPolicy(run);
+  // A base repository or a run receipt cannot substitute for a missing build.
+  const access = run.build_access;
+  const source = ["public", "legacy"].includes(access) ? https(run.source_url) : null;
+  const unavailable = access === "private" ? "Private build" : access === "unreleased" ? "Unreleased build"
+    : !source && access !== "reference" ? "Build unavailable" : "";
   const engine = {
     id: run.id, model: run.model_family, tier: Number(run.tp_tier.match(/^tp(\d+)/)[1]),
     full: run.engine_display, variant: run.model_display, archived: run.is_current_best === false,
     setup: [run.precision_short, device === "DGX Spark" ? "" : device, clock, run.engine_vendor === "Enntity" ? "Made by Enntity" : ""].filter(Boolean).join(" · "),
-    source: https(run.source_url) || receipts, receipts, card: https(run.card_url),
+    base: run.base_engine || "", unavailable, source, receipts, card: https(run.card_url),
+    reference: access === "reference" ? https(run.source_url) : null,
     date: run.date, package: run.package, detail: run.precision_detail, context: run.context_limit, notes: run.notes, pillars: run.composite.pillars,
     index: run.composite.total, exact: run.composite.total_exact,
     // Task speed is left out: this ranks being right, not being quick.
@@ -118,7 +124,7 @@ function toEngine(run) {
     nll: deltas.length ? Math.max(...deltas) : null,
     weights: servedWeights(run), badges: run.badges, temperature: run.fixed_temperature,
   };
-  engine.words = [engine.full, run.engine_vendor, engine.model, engine.variant, engine.setup, device, run.gpu_clock_limit_mhz, engine.detail, run.appliance.drafter, engine.weights.label, badgeWords(engine)].join(" ").toLowerCase();
+  engine.words = [engine.full, engine.base, engine.unavailable, run.engine_vendor, engine.model, engine.variant, engine.setup, device, run.gpu_clock_limit_mhz, engine.detail, run.appliance.drafter, engine.weights.label, badgeWords(engine)].join(" ").toLowerCase();
   return engine;
 }
 
@@ -272,6 +278,7 @@ function weightsFor(state, everyone, top, unchanged) {
 
 export function cautionsFor(e) {
   const { lossy, incomplete } = e.badges, out = [];
+  if (e.unavailable) out.push(e.unavailable + ". The tested build is unavailable for download. Its measurements and receipts remain on the board.");
   if (lossy) out.push(`Predictions drift: it finds a fixed text harder to predict than the reference, by ${signed(e.nll)} NLL.`);
   if (incomplete) {
     const gaps = [incomplete.short || incomplete.long_32k ? "prompt predictions" : "", incomplete.prefill ? "cold reading speed" : ""].filter(Boolean);
