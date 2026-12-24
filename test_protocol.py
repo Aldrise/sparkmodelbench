@@ -685,6 +685,10 @@ class PrecisionPolicyTest(unittest.TestCase):
             for rnd in result["lanes"]["c4"].values():
                 rnd.update(wall_s=3.01, streams=[], complete=False)
             receipt.write_text(json.dumps(result))
+            # A changed result no longer qualifies for historical access.
+            entry = path / "entry.json"
+            entry.write_text(json.dumps(dict(json.loads(entry.read_text()), build_access="public",
+                build_revision="a" * 40, base_engine="gr8", source_url="https://example.org/releases/test")))
             failed, errors = lb.load_and_validate_run(path)
 
         self.assertEqual(errors, [])
@@ -828,6 +832,45 @@ class PrecisionPolicyTest(unittest.TestCase):
                      for f in Path(directory).iterdir()}
             with self.assertRaises(ValueError):
                 check({'tasks': tasks}, receipts=Path(directory))
+
+
+class BuildIdentityTest(unittest.TestCase):
+    def test_public_packages_and_standalone_engines(self):
+        from leaderboard.build_access import metadata
+        entry = dict(id="new", build_access="public", build_revision="a" * 40,
+                     base_engine="vLLM", source_url="https://github.com/example/pkg/tree/" + "a" * 40)
+        self.assertEqual(metadata(entry, b"result"), {k: v for k, v in entry.items() if k != "id"})
+        binary = dict(entry, base_engine=None, build_revision="sha256:" + "b" * 64,
+                      source_url="https://example.org/releases/1.0")
+        self.assertIsNone(metadata(binary, b"result")["base_engine"])
+        with self.assertRaisesRegex(ValueError, "contradicts"):
+            metadata(entry, b"result", "private Ocean's 14 build on another engine")
+        self.assertEqual(metadata(entry, b"result", "vLLM on a private network")["build_access"], "public")
+        for key in ("base_engine", "source_url", "build_revision", "build_access"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                metadata({k:v for k,v in entry.items() if k != key}, b"result")
+        for change in ({"base_engine": "unknown"}, {"base_engine": False}, {"build_revision": "main"},
+                       {"build_access": "private"}, {"build_access": "legacy"},
+                       {"source_url": "https://github.com/example/pkg"},
+                       {"source_url": "https://github.com/example/pkg/tree/main"},
+                       {"source_url": "https://github.com/example/pkg/tree/" + "b" * 40},
+                       {"source_url": "https://github.com/example/pkg/releases/latest"},
+                       {"source_url": "http://example.org/v1"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                metadata({**entry, **change}, b"result")
+
+    def test_private_history_is_receipt_bound(self):
+        from leaderboard import build as lb, build_access
+        path = lb.RUNS_DIR / "deepseek-v41-flash-1214-oceans14-tp4-p3"
+        run, errors = lb.load_and_validate_run(path)
+        self.assertEqual(errors, [])
+        self.assertEqual(run["base_engine"], "christopherowen/spark-ds41f 1221")
+        self.assertEqual(run["source_url"], "")
+        entry = json.loads((path / "entry.json").read_text())
+        with self.assertRaisesRegex(ValueError, "public"):
+            build_access.metadata(entry, b"different receipt")
+        with self.assertRaisesRegex(ValueError, "historical"):
+            build_access.metadata(dict(entry, build_access="public"), (path / "result.json").read_bytes())
 
 
 if __name__ == "__main__":

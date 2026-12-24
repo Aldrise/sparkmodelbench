@@ -10,9 +10,9 @@ from statistics import median
 import sys
 
 if __package__:
-    from . import policy
+    from . import build_access, policy
 else:
-    import policy
+    import build_access, policy
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS_DIR = ROOT / "leaderboard" / "runs"
@@ -383,7 +383,8 @@ def load_and_validate_run(run_dir: Path):
         return None, [f"{run_dir.name}: missing result.json"]
 
     entry_text = entry_path.read_text()
-    result_text = result_path.read_text()
+    result_bytes = result_path.read_bytes()
+    result_text = result_bytes.decode()
     entry = json.loads(entry_text)
     result = json.loads(result_text)
 
@@ -402,7 +403,7 @@ def load_and_validate_run(run_dir: Path):
         if type(temp) not in (float, int) or not 0 < temp < math.inf:
             errors.append(f"{run_dir.name}: fixed_temperature must be a finite positive number")
 
-    if "lanes" not in result or "appliance" not in result:
+    if "lanes" not in result or not isinstance(result.get("appliance"), dict):
         errors.append(f"{run_dir.name}: result.json missing 'lanes' or 'appliance'")
         return None, errors
 
@@ -410,6 +411,7 @@ def load_and_validate_run(run_dir: Path):
                                 "native", "lossy", "incomplete", "quality_passed_override", "quality_passed_tasks")):
         errors.append(f"{run_dir.name}: direct badge and task-count overrides are not allowed")
     try:
+        build_info = build_access.metadata(entry, result_bytes, result["appliance"].get("serving_engine", ""))
         clock = policy.gpu_clock_metadata(entry, result["appliance"])
         flags = policy.precision_flags(entry.get("precision"))
         policy.check_precision_evidence(entry, result["appliance"])
@@ -704,7 +706,7 @@ def load_and_validate_run(run_dir: Path):
         "precision_source": entry.get("precision_source", ""),
         "precision_note": entry.get("precision_note", ""),
         "provenance": entry["provenance"],
-        "source_url": entry.get("source_url", ""),
+        **build_info,
         "card_url": entry.get("card_url", ""),
         "notes": entry.get("notes", ""),
         "quality_note": entry.get("quality_note", ""),

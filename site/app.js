@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=7";
-import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=6";
-import { drawWall } from "./wall.mjs?v=4";
+import { USES, clock, loadBoard, menu, readLink, sparks, view, writeLink, written } from "./picks.mjs?v=8";
+import { COLUMNS, boardView, details, opensBoard, readBoard, writeBoard } from "./board.mjs?v=7";
+import { drawWall } from "./wall.mjs?v=5";
 
 const ROW_LIMIT = 8, TABLE_LIMIT = 5, TICKS = 72;
 const $ = (id) => document.getElementById(id);
@@ -132,13 +132,19 @@ const PAUSE = 1600; // between the first race and the second
 
 let frame, next, raced, heat = 0, moment = 0, inView = false, start = null;
 
+function buildLabel(e) {
+  const base = e.base ? `<span class="engine-base">Base · ${esc(e.base)}</span>` : "";
+  const availability = e.unavailable ? `<span class="build-status">${esc(e.unavailable)}</span>` : "";
+  return base || availability ? `<span class="build-label">${base}${availability}</span>` : "";
+}
+
 function drawLanes() {
   const alone = now.rival === null;
   const lane = (e, side) => `<article class="lane ${side}">
-    <h3>${alone ? esc(e.name) : `<button type="button" class="pick" data-menu="${side === "left" ? "left" : "rival"}" aria-haspopup="true" aria-expanded="false" title="Race a different engine">${esc(e.name)}</button>`}</h3>
+    <h3>${alone ? esc(e.name) : `<button type="button" class="pick" data-menu="${side === "left" ? "left" : "rival"}" aria-haspopup="true" aria-expanded="false" title="Race a different engine">${esc(e.name)}</button>`}${buildLabel(e)}</h3>
     <div class="timer"><b></b><span class="quiet"></span></div>
     <div class="screen" aria-hidden="true"><pre></pre></div>
-    <nav aria-label="${esc(e.name)}"><a href="${esc(e.source)}" target="_blank" rel="noopener">Get it</a><a href="${esc(e.receipts)}" target="_blank" rel="noopener">Receipts</a></nav>
+    <nav aria-label="${esc(e.name)}">${e.source ? `<a href="${esc(e.source)}" target="_blank" rel="noopener">Get it</a>` : ""}<a href="${esc(e.receipts)}" target="_blank" rel="noopener">Receipts</a></nav>
   </article>`;
   $("lanes").innerHTML = lane(now.left, "left") + (alone ? "" : lane(now.rival, "right"));
 }
@@ -219,7 +225,7 @@ function drawTable({ model, tier, state: own, rows }, alone) {
   const body = (every ? rows : rows.slice(0, TABLE_LIMIT)).map(({ engine: e, place, overall, medal, note, awards, warnings, parts, cells }) => {
     const open = e.id === state.run;
     return `<tr class="row ${medal}${open ? " opened" : ""}"><td class="place">${medal ? `<span class="medal" title="${medal[0].toUpperCase() + medal.slice(1)} medal">${icon("medal")}${place}</span>` : place}</td>
-      <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong>${note && ` <small>${esc(note)}</small>`}
+      <th scope="row"><button type="button" aria-expanded="${open}" data-key="${esc(e.id)}" data-go="${esc(writeBoard({ ...state, run: open ? null : e.id }))}"><strong>${esc(e.name).replaceAll("/", "/<wbr>")}</strong>${note && ` <small>${esc(note)}</small>`}${buildLabel(e)}
         <span class="chips">${e.ours ? '<b class="chip">Made by Enntity</b>' : ""}${awards.map((a) => chip(a.part ? "award" : "award pure", "star", a.label, a.about, a.part)).join("")}${e.weights.unchanged ? chip("", "check", e.weights.label) : ""}<small>${esc([e.weights.unchanged ? "" : e.weights.label, e.clock, overall].filter(Boolean).join(" · "))}</small>${warnings.map((w) => chip("warn", "alert", w)).join("")}</span></button></th>
       ${cells.map((c, i) => `<td class="${[c.best && "best", COLUMNS[i] === sort && "sorted", !i && "index"].filter(Boolean).join(" ")}" data-unit="${COLUMNS[i].unit}"${c.star ? ` title="${esc(c.star)}"` : ""}${COLUMNS[i].part ? ` style="--part: var(--${COLUMNS[i].part})"` : ""}><b>${c.text}</b>${i ? "" : partsBar(parts)}${c.share === undefined ? "" : `<i class="meter" style="--share: ${c.share * 100}%"></i>`}</td>`).join("")}</tr>${open ? drawDetails(e, cells) : ""}`;
   }).join("");
@@ -240,7 +246,7 @@ function drawDetails(e, cells) {
     <div>
       ${[...d.setup, e.weights.says].map((s) => `<p>${esc(s)}</p>`).join("")}
       <div class="cautions">${d.cautions.map((c) => `<p>${esc(c)}</p>`).join("")}</div>
-      <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a>${out(e.source, "Get it")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
+      <nav class="actions" aria-label="${esc(e.name)}"><a href="${esc(writeLink({ model: e.model, tier: e.tier, use: "everything", run: e.id }))}">Race it</a>${out(e.source, "Get it")}${out(e.reference, "Run notes")}${out(e.receipts, "Receipts")}${out(e.card, "Scorecard")}</nav>
       <details><summary>Notes from the run</summary>${d.notes.map((n) => `<p>${esc(n)}</p>`).join("")}</details>
       ${d.versions.length ? `<h3>Versions tested</h3><ul>${d.versions.map((v) => `<li>${v.id === e.id ? `<b>${esc(v.name)}</b>` : `<a href="${esc(writeBoard({ ...state, older: state.older || !v.current, run: v.id }))}">${esc(v.name)}</a>`} <span class="quiet">${v.score} on ${esc(v.date)}${v.current ? ", ranked" : ""}</span></li>`).join("")}</ul>` : ""}
     </div></div></td></tr>`;
@@ -281,7 +287,7 @@ function drawRanking() {
   const rows = showAll ? now.rows : now.rows.slice(0, ROW_LIMIT), solo = now.rows.length === 1;
   const button = ({ engine: e }, more = "") => {
     const label = e === now.left ? `${e.name}, in the race` : `Race ${e.name} against ${now.left.name}`;
-    return `<button type="button" data-run="${esc(e.id)}" aria-label="${esc(label)}"><strong>${esc(e.name)}</strong>${more}</button>`;
+    return `<button type="button" data-run="${esc(e.id)}" aria-label="${esc(label)}"><strong>${esc(e.name)}</strong>${buildLabel(e)}${more}</button>`;
   };
   const role = (e) => (e === now.top ? (solo ? "Only entry" : "Top pick") : e === now.left || e === now.rival ? "Racing" : "Race it");
   $("ranking").innerHTML = `<thead><tr>${["Place", "Engine", now.head].map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => {
@@ -300,13 +306,16 @@ function drawPick() {
   const { top, left, rival } = now;
   const labels = { sparks: sparks(state.tier), model: state.model, use: USES[state.use].label };
   for (const p of document.querySelectorAll(".question .pick")) p.textContent = labels[p.dataset.menu];
-  $("answer").textContent = `Run ${top.name}.`;
+  $("answer").textContent = !top.source ? `Top result · ${top.name}` : `Run ${top.name}.`;
+  $("build").innerHTML = buildLabel(top);
   $("reason").textContent = now.reason;
   $("weights").textContent = `${now.weights.says} ${now.weights.offer}`;
   $("swap").textContent = now.weights.action;
   $("swap").hidden = !now.weights.next;
   $("cautions").innerHTML = now.cautions.map((c) => `<p>${esc(c)}</p>`).join("");
-  $("get").href = top.source;
+  $("get").hidden = !top.source;
+  if (top.source) $("get").href = top.source;
+  else $("get").removeAttribute("href");
   $("receipts").href = top.receipts;
   $("setup").textContent = top.setup;
   $("dial").innerHTML = `${Array.from({ length: TICKS }, (_, i) => `<i style="rotate: ${(i * 360) / TICKS}deg"${i / TICKS < top.index / 100 ? ' class="on"' : ""}></i>`).join("")}<p><b>${top.index.toFixed(1)}</b>SparkIndex</p>`;
@@ -411,7 +420,7 @@ $("theme").addEventListener("click", () => {
 });
 
 try {
-  const response = await fetch("data/leaderboard.json?v=8.2", { cache: "no-cache" });
+  const response = await fetch("data/leaderboard.json?v=8.3", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   board = loadBoard(await response.json());
   $("updated").textContent = `Results through ${new Date(board.updated).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}.`;

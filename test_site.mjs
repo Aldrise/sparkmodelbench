@@ -13,7 +13,7 @@ const open = (query) => readLink(query, board);
 // A small board with known answers.
 const run = (id, over = {}) => ({
   id, model_family: "M-1", model_display: "M-1", tp_tier: "tp1-128gb", is_current_best: true,
-  engine_display: id, precision_short: "FP8", precision: { target: "native", kv: "bf16" }, checkpoint_use: "modified", appliance: { model: "org/M-1" }, hardware_group: "1× DGX Spark", source_url: "https://example.com/" + id, date: "2026-01-02",
+  build_access: "public", engine_display: id, precision_short: "FP8", precision: { target: "native", kv: "bf16" }, checkpoint_use: "modified", appliance: { model: "org/M-1" }, hardware_group: "1× DGX Spark", source_url: "https://example.com/" + id, date: "2026-01-02",
   composite: { total: 80, total_exact: 80, pillars: { quality: 20, fidelity: 20, c4: 15, prefill: 10, decode: 9, concurrency: 6 }, subscores: { task_checks: 16, task_speed: 0, decode_gates: 5, needles: 12, fidelity_short: 4, fidelity_32k: 4 } },
   metrics: { decode: { code: { tokens_s: 100 } }, prefill: { 8192: { cold_ttft_s: 1 }, 32768: { cold_ttft_s: 4, cold_tokens_s: 8000 } }, concurrency: {}, quality: { passed: 12, total: 12 } },
   badges: { native: false, lossy: null, incomplete: null }, ...over,
@@ -76,8 +76,8 @@ test("receipts point at a folder that exists", () => {
 });
 
 test("only https engine links are used", () => {
-  const v = at(small(run("A", { source_url: "javascript:alert(1)" })));
-  assert.equal(v.top.source, v.top.receipts);
+  const v = at(small(run("A", { build_access: "public", source_url: "javascript:alert(1)" })));
+  assert.equal(v.top.source, null);
 });
 
 test("the pick changes with the use, and says where it stands overall", () => {
@@ -542,4 +542,31 @@ test("every row and its details read cleanly", () => {
     assert.ok(Math.abs(d.points.reduce((n, p) => n + Number(p.points), 0) - engine.index) < 0.4, engine.id);
     if (d.versions.length) assert.ok(d.versions.some((v) => v.id === engine.id));
   }
+});
+
+
+test("upstream attribution survives abbreviated names, search and unavailable downloads", () => {
+  for (const [slug, label] of [["deepseek-v41-flash-1214-oceans14-tp4-p3", "Private build"],
+    ["deepseek-v41-flash-1214-oceans14-tp4", "Private build"],
+    ["deepseek-v41-flash-1214-beastllama-c66a-tp2", "Private build"],
+    ["qwen4-35b-a3b-vade-v031-nvfp4-preview", "Unreleased build"]]) {
+    const e = board.byId.get(slug);
+    assert.equal(e.unavailable, label);
+    assert.equal(e.source, null);
+    assert.ok(e.receipts.endsWith(slug));
+    if (slug.includes("oceans14")) {
+      assert.equal(e.base, "christopherowen/spark-ds41f 1221");
+      assert.match(e.words, /christopherowen/);
+    }
+  }
+  assert.ok([...board.byId.values()].some((e) => e.base === "Enntity/atlas" && e.ours));
+});
+
+test("a supplied URL never overrides missing access or becomes a download for a reference", () => {
+  for (const access of ["private", "unreleased", "unavailable", "reference", undefined]) {
+    const e = small(run("X", { build_access: access })).byId.get("X");
+    assert.equal(e.source, null);
+    assert.equal(!!e.reference, access === "reference");
+  }
+  assert.equal(at(small(run("X", { base_engine: "Atlas" }))).top.source, "https://example.com/X");
 });

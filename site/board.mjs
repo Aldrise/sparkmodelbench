@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The leaderboard view: every engine in one table per model and number of Sparks. No DOM here, so node can test it.
-import { cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=7";
+import { cautionsFor, has, one, seconds, signed, slug, sparks, starred, unsound, warningsFor, whole } from "./picks.mjs?v=8";
 
 // The keys are the sort names older links use. lower: smaller is better. mark: the table marks its best.
 // part: the part of the score it counts towards, which sets its color. award: the badge its best engine wins. field: where the engine keeps it.
@@ -139,7 +139,7 @@ export function details(board, e) {
   const versions = [...board.byId.values()].filter((x) => x.package === e.package && x.model === e.model && x.tier === e.tier);
   return {
     points: partsOf(e),
-    setup: [e.full, e.variant === e.model ? "" : e.variant, e.setup, e.context ? `${whole(e.context)} token context` : ""].filter(Boolean),
+    setup: [e.full, e.base ? `Base engine · ${e.base}` : "", e.variant === e.model ? "" : e.variant, e.setup, e.context ? `${whole(e.context)} token context` : ""].filter(Boolean),
     cautions: [...cautionsFor(e), ...COLUMNS.filter((c) => e.stars[c.field]).map((c) => `* ${e.stars[c.field]}`)],
     notes: [e.detail, e.notes].filter(Boolean),
     versions: versions.length > 1 ? versions.sort((a, b) => Boolean(a.archived) - Boolean(b.archived) || b.date.localeCompare(a.date)).map((v) => ({ id: v.id, date: v.date, name: v.full, score: one(v.index), current: !v.archived })) : [],

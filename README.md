@@ -66,7 +66,9 @@ Open `CARD.md` for the combined report. The original RigMark card, JSON and per-
 
 Enntity's DGX Spark house protocol uses a **2,200 MHz GPU ceiling**. New house runs use this cap by default. The leaderboard shows the reported GPU clock policy beside the hardware. [NemoChonk Nano recipes on one DGX Spark](docs/nemochonk-nano-dgx-spark-20261218.md) compares house runs (including SparkChonk 0.3.0 Spark & Strict Native) with earlier uncapped measurements. Public SparkIndex uses measured performance without a clock-rate multiplier.
 
-The interactive leaderboard at [enntity.github.io/sparkmodelbench](https://enntity.github.io/sparkmodelbench/) is built from unedited `result.json` bundles under `leaderboard/runs/`. To submit a run, add `leaderboard/runs/<slug>/` with [precision metadata](#submitting-and-reviewing-precision) in `entry.json` and `result.json` (plus optional `concurrency.json`), run `python3 leaderboard/build.py --check`, and open a pull request.
+The [interactive leaderboard](https://enntity.github.io/sparkmodelbench/) compares serving builds. **[Read the submission rules and reviewer checklist](SUBMISSIONS.md)** before submitting. Packages built on other engines are welcome. Name the upstream engine and link the exact public build or reproducible recipe you tested. New private and unreleased builds are ineligible. Existing unavailable builds retain their measurements and receipts without a download action.
+
+Submit a new `leaderboard/runs/<slug>/` directory with the unedited result bundle, [build identity](SUBMISSIONS.md#build-metadata-in-entryjson) and [precision metadata](#submitting-and-reviewing-precision) in `entry.json`, then run the checks in the submission rules and open a pull request.
 
 SparkIndex places are set within each model family and hardware tier. Each package competes with its best run. Equal scores share a place, so a tie for second gives both runs second place and the next run ranks fourth.
 
